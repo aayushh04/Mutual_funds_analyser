@@ -6,6 +6,8 @@ tabs as report sections, and a Summary that leads with a computed rating and thr
 
 from __future__ import annotations
 
+from itertools import combinations
+
 import pandas as pd
 import streamlit as st
 
@@ -34,6 +36,7 @@ from src.data import (
     get_scheme_list,
     live_navs,
 )
+from src.groww import get_facts
 from src.holdings import (
     DERIVATIVES,
     asset_mix,
@@ -41,7 +44,11 @@ from src.holdings import (
     group_weights,
     has_derivatives,
     holdings_in_group,
+    overlap,
+    overlap_level,
+    overlap_matrix,
     securities_count,
+    stock_weights,
     top_holdings,
     with_groups,
 )
@@ -50,8 +57,13 @@ from src.ui import (
     PAGE_CSS,
     brief_names,
     category_label,
+    common_stocks_html,
     deep_dive_sentence,
+    facts_html,
     holdings_table_html,
+    overlap_box_html,
+    overlap_matrix_html,
+    overlap_sentence,
     portfolio_box_html,
     trailing_table_html,
     entity_table_html,
@@ -257,9 +269,9 @@ if len(fund_names) > 1:
                                 help="Highlight one fund across every chart and table.")
     focus = None if pick in (None, "all") else pick
 
-tab_sum, tab_deep, tab_fit, tab_top, tab_risk, tab_roll, tab_cal, tab_sip, tab_learn = st.tabs(
-    ["Summary", "Fund deep-dive", "Client fit", "Top funds", "Risk", "Consistency", "Calendar years", "SIP backtest",
-     "Glossary"]
+tab_sum, tab_deep, tab_overlap, tab_fit, tab_top, tab_risk, tab_roll, tab_cal, tab_sip, tab_learn = st.tabs(
+    ["Summary", "Fund deep-dive", "Overlap", "Client fit", "Top funds", "Risk", "Consistency", "Calendar years",
+     "SIP backtest", "Glossary"]
 )
 
 # ---------------------------------------------------------------------------
@@ -366,6 +378,16 @@ with tab_deep:
                    "'CAGR from then to today' is the yearly return from the start of that row to now: the Year "
                    f"{dd_years} row matches the {word} CAGR in Key data.")
 
+    st.header("Fund facts", anchor=False)
+    facts, facts_error = get_facts(int(funds[dd_fund].scheme_code), dd_fund)
+    if facts is None:
+        st.info(f"{facts_error} The scheme's factsheet on the fund house's website has these details.")
+    else:
+        for col, block in zip(st.columns(3, gap="large"), facts_html(facts)):
+            col.html(block)
+        st.html(f"<p class=\"mfa-note\">From <a href=\"{facts.source_url}\" target=\"_blank\">Groww's page for this "
+                "fund</a> (unofficial). The scheme's factsheet is the official record.</p>")
+
     st.header("Portfolio holdings", anchor=False)
     holdings, holdings_error = get_holdings(int(funds[dd_fund].scheme_code), dd_fund)
     if holdings is None:
@@ -404,6 +426,59 @@ with tab_deep:
             + (f" {DERIVATIVES}: futures the fund has sold against stocks it holds, shown with negative weights. "
                "Sector weights are the stocks held before these hedges." if has_derivatives(holdings) else "")
             + " Cash can be slightly negative when the fund owes more than it is owed on that day.")
+
+# ---------------------------------------------------------------------------
+# Overlap: how much of the funds' money sits in the same stocks
+# ---------------------------------------------------------------------------
+with tab_overlap:
+    st.caption("How much of your funds' money sits in the same stocks, from each fund's latest disclosed portfolio.")
+    if len(fund_names) < 2:
+        st.info("Add a second fund with Add fund to see how much the portfolios overlap.")
+    else:
+        portfolios, missing = {}, []
+        for n in fund_names:
+            h, err = get_holdings(int(funds[n].scheme_code), n)
+            if h is None:
+                missing.append(f"{shorts[n]} ({err})")
+            else:
+                portfolios[n] = h
+        if len(portfolios) < 2:
+            st.info("Holdings could not be loaded for enough funds to compare. " + " ".join(missing))
+        else:
+            matrix = overlap_matrix(portfolios)
+            pairs = list(combinations(portfolios, 2))
+            if st.session_state.get("ov_pair") not in pairs:
+                st.session_state.ov_pair = max(pairs, key=lambda p: matrix.loc[p[0], p[1]])
+            if len(pairs) > 1:
+                pair_col, _ = st.columns([2.2, 3.8])
+                pair_col.selectbox("Pair of funds", pairs, key="ov_pair",
+                                   format_func=lambda p: f"{briefs[p[0]]} and {briefs[p[1]]}",
+                                   help="Starts on the pair with the most overlap.")
+            a, b = st.session_state.ov_pair
+            ov_pct, common = overlap(portfolios[a], portfolios[b])
+            level = overlap_level(ov_pct)
+            st.html(overlap_sentence(shorts[a], shorts[b], ov_pct, len(common), level))
+            left, right = st.columns([3.2, 9.6], gap="large")
+            with left:
+                st.html(overlap_box_html(ov_pct, level, len(common),
+                                         {briefs[n]: len(stock_weights(portfolios[n])) for n in (a, b)},
+                                         {briefs[n]: portfolios[n].portfolio_date for n in (a, b)}))
+                if len(portfolios) > 2:
+                    st.html('<h2 class="mfa-h" style="margin-top:22px">Every pair</h2>')
+                    st.html(overlap_matrix_html(matrix, colors, briefs))
+            with right:
+                st.html('<h2 class="mfa-h">Stocks both funds hold</h2>')
+                if common.empty:
+                    st.caption("These two funds hold no stocks in common.")
+                else:
+                    st.html(common_stocks_html(common, briefs[a], briefs[b], colors[a], colors[b]))
+            if missing:
+                st.caption("Left out because their holdings could not be loaded: " + "; ".join(missing))
+            st.caption(
+                "Overlap adds up, for every stock both funds hold, the smaller of its two weights: the share of the money "
+                "that sits in the same stocks in both funds. A common rule of thumb: under 30% is low, 30% to 50% "
+                "moderate, above 50% high. Only shares are compared (Indian and foreign); bonds, cash and derivatives are "
+                "left out. Portfolios are the latest monthly disclosures, so they are a few weeks old.")
 
 # ---------------------------------------------------------------------------
 # Client fit: risk appetite + goal + horizon -> allocation -> categories -> best-fitting funds

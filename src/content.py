@@ -73,4 +73,16 @@ GLOSSARY: list[tuple[str, str, str]] = [
      "The yearly fee the fund charges, as a % of your investment. It is deducted from the NAV daily, "
      "so NAV-based returns already include it.",
      "An expense ratio of 1% on Rs 1 lakh costs about Rs 1,000 a year."),
+    ("Exit load",
+     "A fee for selling units too soon, as a % of the amount redeemed. It discourages short-term money in "
+     "funds meant to be held longer.",
+     "1% exit load within 1 year: selling Rs 1 lakh after 8 months gets you Rs 99,000."),
+    ("Portfolio turnover",
+     "How much of the portfolio the manager replaces in a year. High turnover means more trading (and trading "
+     "costs); low turnover means a buy-and-hold style.",
+     "30% turnover: about a third of the portfolio changes in a year."),
+    ("Portfolio overlap",
+     "The share of two funds' money that sits in the same stocks: for every stock both hold, take the smaller "
+     "of the two weights and add them up. High overlap means the second fund adds little diversification.",
+     "HDFC Bank is 7% of fund A and 5% of fund B: it adds 5% to their overlap."),
 ]

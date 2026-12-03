@@ -155,6 +155,10 @@ button[role="tab"] p {{ font-weight: 600; }}
 .mfa-yy .mfa-table thead th[rowspan] {{ vertical-align: bottom; }}
 .mfa-hold .mfa-table th[scope="row"] {{ position: static; min-width: 0; width: 60%; }}
 .mfa-hold .mfa-table thead th:first-child {{ position: static; }}
+.mfa-ov .mfa-table th[scope="row"] {{ width: auto; }}
+/* Key-data rows with long text (exit load): label on top, plain text below. */
+.mfa-kd tr.mfa-long td {{ text-align: left; font-weight: 400; color: {MUTED}; font-size: .9rem; line-height: 1.45; }}
+.mfa-kd tr.mfa-long td span {{ display: block; color: {INK}; font-size: .95rem; margin-bottom: 3px; }}
 
 @media (prefers-reduced-motion: reduce) {{
   .mfa-rating, .mfa-profile {{ animation: none; }}
@@ -834,3 +838,93 @@ def deep_dive_sentence(fund_short: str, years: int, fund_cagr: Optional[float], 
     if not _missing(final_value):
         text += f"; Rs 10,000 became {inr(final_value)}"
     return f'<p class="mfa-lead">{text}.</p>'
+
+
+# ---------------------------------------------------------------------------
+# Fund facts and portfolio overlap
+# ---------------------------------------------------------------------------
+
+def _kd_rows(rows: list[tuple[str, str]], wide: Sequence[str] = ()) -> str:
+    """Key-data rows. Labels in `wide` get the value on its own line (for long text such as an exit load).
+    Values may contain <br> line breaks; everything else is escaped."""
+    out = []
+    for label, value in rows:
+        text = "<br>".join(html.escape(v) for v in value.split("\n"))
+        if label in wide:
+            out.append(f'<tr class="mfa-long"><td colspan="2"><span>{html.escape(label)}</span>{text}</td></tr>')
+        else:
+            out.append(f"<tr><td>{html.escape(label)}</td><td>{text}</td></tr>")
+    return "".join(out)
+
+
+def facts_html(facts) -> list[str]:
+    """Fund facts as three key-data tables: about the fund, who manages it, and its costs and rules."""
+    about = [
+        ("Fund house", facts.fund_house or "n/a"),
+        ("Category", facts.category or "n/a"),
+        ("Official benchmark", facts.benchmark or "n/a"),
+        (f"{facts.plan} plan since", f"{facts.plan_since:%b %Y}" if facts.plan_since is not None else "n/a"),
+        ("Portfolio turnover", f"{facts.turnover:.0f}% a year" if facts.turnover is not None else "n/a"),
+    ]
+    managers = [(name, f"since {since:%b %Y}" if since is not None else "") for name, since in facts.managers]
+    costs = [
+        (f"Expense ratio ({facts.plan})", f"{facts.expense_ratio:.2f}% a year" if facts.expense_ratio is not None
+         else "n/a"),
+        ("Exit load", facts.exit_load),
+        ("Lock-in", facts.lock_in or "None"),
+        ("Minimum SIP", inr(facts.min_sip) if facts.min_sip is not None else "n/a"),
+        ("Minimum lump sum", inr(facts.min_lumpsum) if facts.min_lumpsum is not None else "n/a"),
+    ]
+    who = "Fund managers" if len(managers) > 1 else "Fund manager"
+    return [
+        f'<table class="mfa-kd"><caption>About the fund</caption>{_kd_rows(about)}</table>',
+        f'<table class="mfa-kd"><caption>{who}</caption>{_kd_rows(managers or [("Not listed", "")])}</table>',
+        f'<table class="mfa-kd"><caption>Costs and rules</caption>{_kd_rows(costs, wide=("Exit load",))}</table>',
+    ]
+
+
+def overlap_sentence(a: str, b: str, pct_value: float, common: int, level: str) -> str:
+    """One serif line naming the pair, their overlap and how to read it."""
+    reading = {"LOW": "they add real diversification to each other",
+               "MODERATE": "a fair part of the money sits in the same stocks",
+               "HIGH": "holding both is close to holding one fund twice"}[level]
+    stocks = f"{common} stock{'s' if common != 1 else ''} in common"
+    return (f'<p class="mfa-lead">{html.escape(a)} and {html.escape(b)} overlap {pct_value:.1f}% '
+            f'({stocks}): {reading}.</p>')
+
+
+def overlap_box_html(pct_value: float, level: str, common: int, counts: dict[str, int],
+                     dates: dict[str, Optional[pd.Timestamp]]) -> str:
+    """Key data for one pair: overlap %, its reading, and how many stocks each fund holds."""
+    rows = [("Overlap", f"{pct_value:.1f}%"), ("Reading", level.capitalize()), ("Stocks in common", str(common))]
+    rows += [(f"Stocks in {name}", str(n)) for name, n in counts.items()]
+    when = {d for d in dates.values() if d is not None}
+    if len(when) == 1:
+        rows.append(("Portfolios as of", f"{when.pop():%d %b %Y}"))
+    else:
+        rows += [(f"{name} portfolio as of", f"{d:%d %b %Y}" if d is not None else "n/a") for name, d in dates.items()]
+    return f'<table class="mfa-kd"><caption>Overlap</caption>{_kd_rows(rows)}</table>'
+
+
+def common_stocks_html(common: pd.DataFrame, a: str, b: str, color_a: str, color_b: str) -> str:
+    """Stocks both funds hold: each fund's weight and the overlapping part (the smaller of the two)."""
+    sw = lambda c: f'<span class="mfa-swatch" style="background:{c}" aria-hidden="true"></span>'  # noqa: E731
+    head = ['<th scope="col">Stock</th>', f'<th scope="col">{sw(color_a)}{html.escape(a)}</th>',
+            f'<th scope="col">{sw(color_b)}{html.escape(b)}</th>', '<th scope="col">Common</th>']
+    body = [f'<tr><th scope="row">{html.escape(r["Holding"])}</th>' + _cell(_small_pct(r["A (%)"], 2), False)
+            + _cell(_small_pct(r["B (%)"], 2), False) + _cell(_small_pct(r["Common (%)"], 2), False) + "</tr>"
+            for _, r in common.iterrows()]
+    return f'<div class="mfa-hold mfa-ov">{_table(f"Stocks held by both {a} and {b}", head, body)}</div>'
+
+
+def overlap_matrix_html(matrix: pd.DataFrame, colors: dict[str, str], short_names: dict[str, str]) -> str:
+    """Overlap % of every pair of funds (rows and columns are funds)."""
+    names = list(matrix.index)
+    head = ['<th scope="col">Fund</th>'] + [f'<th scope="col">{_swatch(n, colors, "")}{html.escape(short_names[n])}</th>'
+                                            for n in names]
+    body = []
+    for r in names:
+        cells = "".join(_cell("—" if r == c or pd.isna(matrix.loc[r, c]) else f"{matrix.loc[r, c]:.1f}%", False)
+                        for c in names)
+        body.append(f'<tr><th scope="row">{_swatch(r, colors, "")}{html.escape(short_names[r])}</th>{cells}</tr>')
+    return f'<div class="mfa-hold mfa-ov">{_table("Overlap of every pair of funds", head, body)}</div>'

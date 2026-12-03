@@ -7,38 +7,26 @@ SEBI requires every fund house to publish each scheme's full portfolio every mon
 % of the fund's net assets ("% to NAV"). Direct and Regular plans of a scheme share
 one portfolio, so their holdings are the same.
 
-Data source
------------
-mfapi.in has NAVs only, no holdings. This module reads the holdings that Groww shows
-on its public fund pages, through the same (unofficial, undocumented) JSON endpoints
-its website uses. They are free and need no key, but they can change or be blocked
-without notice, so every failure becomes a friendly message instead of a crash.
-The official source is always the AMC's monthly portfolio file.
+Portfolio overlap: the share of two funds' money that sits in the same stocks
+(the sum, over stocks both own, of the smaller of the two weights). High overlap means
+buying both adds little diversification.
 
-Lookup: Groww's search does not accept AMFI scheme codes, so we search by the fund's
-name. Each result carries its AMFI code; we take the result whose code matches, else
-the result whose name matches closely enough.
+Data source: the holdings on Groww's public fund pages (see src/groww.py). The official
+source is always the AMC's monthly portfolio file.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from difflib import SequenceMatcher
+from itertools import combinations
 from typing import Any, Optional
 
 import pandas as pd
-import requests
-import streamlit as st
 
 from src.data import DataError
+from src.groww import PAGE_URL, get_fund_page, normalise, to_date
 
-SEARCH_URL = "https://groww.in/v1/api/search/v1/entity"
-SCHEME_URL = "https://groww.in/v1/api/data/mf/web/v2/scheme/search/{}"
-PAGE_URL = "https://groww.in/mutual-funds/{}"
-HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; MF-Analyser/1.0)", "Accept": "application/json"}
-TIMEOUT = (4, 10)  # short: holdings are optional and must not hold up the rest of the app
-MIN_NAME_MATCH = 0.85  # name similarity (0 to 1) needed when no search result has the same AMFI code
 EQUITY_FUND_MIN = 50.0  # % in stocks above which holdings are grouped by sector, not by instrument
 
 # Groww's asset type ("nature") -> group name for holdings that are not stocks.
@@ -48,7 +36,6 @@ DERIVATIVES = "Derivatives (hedges)"
 # Futures and options. Funds mostly sell futures against stocks they hold (arbitrage or hedging), so these
 # lines carry negative weights; they are grouped apart so they don't net down a stock sector.
 _DERIVATIVE = re.compile(r"futur|derivativ|\boption", re.IGNORECASE)
-_PLAN_WORDS = re.compile(r"\b(direct|regular|plan|growth|option|idcw|dividend|the|fund)\b")
 
 
 def _is_derivative(table: pd.DataFrame) -> pd.Series:
@@ -68,7 +55,7 @@ class Holdings:
     fund_name: str
     portfolio_date: Optional[pd.Timestamp]
     aum_cr: Optional[float]  # assets under management, Rs crore (1 crore = 1,00,00,000)
-    table: pd.DataFrame  # columns: Holding, Sector, Asset, Instrument, Weight (%)
+    table: pd.DataFrame  # columns: Holding, Key, Sector, Asset, Instrument, Weight (%)
     source_url: str
 
     @property
@@ -83,53 +70,8 @@ class Holdings:
 
 
 # ---------------------------------------------------------------------------
-# Matching a fund to Groww's listing (pure functions)
-# ---------------------------------------------------------------------------
-
-def search_query(scheme_name: str) -> str:
-    """'HDFC Flexi Cap Fund - Growth Option - Direct Plan' -> 'HDFC Flexi Cap Fund' (what Groww's search expects)."""
-    base = re.split(r"\s+[-–]\s+|\(", scheme_name, maxsplit=1)[0]
-    base = re.sub(r"\b(direct|regular|plan|growth|option|idcw)\b", " ", base, flags=re.IGNORECASE)
-    return re.sub(r"\s+", " ", base).strip(" -")
-
-
-def normalise(name: str) -> str:
-    """Comparable form of a fund name: lower case, '&' as 'and', no punctuation or plan words."""
-    name = name.lower().replace("&", " and ")
-    name = re.sub(r"[^a-z0-9 ]", " ", name)
-    return re.sub(r"\s+", " ", _PLAN_WORDS.sub(" ", name)).strip()
-
-
-def pick_match(results: list[dict[str, Any]], scheme_code: int, scheme_name: str) -> Optional[dict[str, Any]]:
-    """The search result for this fund: same AMFI code first, else the closest name above MIN_NAME_MATCH."""
-    for r in results:
-        if str(r.get("scheme_code")) == str(scheme_code):
-            return r
-    target = normalise(search_query(scheme_name))
-    scored = [(SequenceMatcher(None, target, normalise(str(r.get("title", "")))).ratio(), r) for r in results]
-    scored = [(s, r) for s, r in scored if r.get("search_id")]
-    if not scored:
-        return None
-    score, best = max(scored, key=lambda t: t[0])
-    return best if score >= MIN_NAME_MATCH else None
-
-
-# ---------------------------------------------------------------------------
 # Parsing and grouping (pure functions)
 # ---------------------------------------------------------------------------
-
-def _portfolio_date(raw: Any) -> Optional[pd.Timestamp]:
-    """'2026-10-30T18:30:00.000Z' (midnight in India, written in UTC) -> 31 Oct 2026."""
-    try:
-        ts = pd.Timestamp(raw)
-    except (TypeError, ValueError):
-        return None
-    if pd.isna(ts):
-        return None
-    if ts.tzinfo is not None:
-        ts = ts.tz_convert("Asia/Kolkata").tz_localize(None)
-    return ts.normalize()
-
 
 def parse_scheme(payload: Any, search_id: str) -> Holdings:
     """Build Holdings from Groww's scheme JSON. Raises DataError if there are no holdings."""
@@ -140,6 +82,9 @@ def parse_scheme(payload: Any, search_id: str) -> Holdings:
         raise DataError("No holdings are published for this fund on the source site.")
     table = pd.DataFrame({
         "Holding": [str(h.get("company_name") or "Unnamed holding").strip() for h in rows],
+        # Same stock across funds: Groww's stock id when it has one, else the normalised name.
+        "Key": [str(h.get("stock_search_id") or "").strip() or normalise(str(h.get("company_name") or ""))
+                for h in rows],
         "Sector": [str(h.get("sector_name") or "Unspecified").strip() for h in rows],
         "Asset": [str(h.get("nature_name") or "OTHER").strip().upper() for h in rows],
         "Instrument": [str(h.get("instrument_name") or "Other").strip() for h in rows],
@@ -149,7 +94,7 @@ def parse_scheme(payload: Any, search_id: str) -> Holdings:
     aum = pd.to_numeric(pd.Series([payload.get("aum")]), errors="coerce").iloc[0]
     return Holdings(
         fund_name=str(payload.get("scheme_name") or payload.get("fund_name") or "").strip(),
-        portfolio_date=_portfolio_date(rows[0].get("portfolio_date")),
+        portfolio_date=to_date(rows[0].get("portfolio_date")),
         aum_cr=None if pd.isna(aum) else float(aum),
         table=table,
         source_url=PAGE_URL.format(search_id),
@@ -218,56 +163,65 @@ def top_holdings(h: Holdings, n: int = 10) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------------------
-# Network
+# Portfolio overlap (pure functions)
 # ---------------------------------------------------------------------------
 
-def _get_json(url: str, params: Optional[dict[str, Any]] = None) -> Any:
-    """GET JSON from the holdings source; raises DataError with a friendly message."""
-    try:
-        response = requests.get(url, params=params, headers=HEADERS, timeout=TIMEOUT)
-        response.raise_for_status()
-        return response.json()
-    except requests.Timeout:
-        problem = "the request timed out"
-    except requests.ConnectionError:
-        problem = "the site could not be reached"
-    except requests.HTTPError as exc:
-        problem = f"the site returned an error (HTTP {exc.response.status_code})"
-    except ValueError:
-        problem = "the site sent a response we could not read"
-    raise DataError(f"Could not load holdings: {problem}. Please try again later.")
+def stock_weights(h: Holdings) -> pd.DataFrame:
+    """Stocks held (Indian and foreign, no derivatives), one row per stock: Key, Holding, Weight (%)."""
+    stocks = h.table[_is_stock(h.table)]
+    return (stocks.groupby("Key", sort=False)
+            .agg(Holding=("Holding", "first"), **{"Weight (%)": ("Weight (%)", "sum")})
+            .reset_index())
 
 
-def fetch_holdings(scheme_code: int, scheme_name: str) -> Holdings:
-    """Find the fund on Groww and download its latest disclosed portfolio."""
-    query = search_query(scheme_name)
-    found = _get_json(SEARCH_URL, {"app": "false", "entity_type": "scheme", "page": 0, "q": query, "size": 10})
-    results = found.get("content") if isinstance(found, dict) else None
-    match = pick_match(results or [], scheme_code, scheme_name)
-    if match is None:
-        raise DataError(f'Could not find "{query}" on the holdings source, so its portfolio is not shown.')
-    search_id = str(match["search_id"])
-    return parse_scheme(_get_json(SCHEME_URL.format(search_id)), search_id)
+def overlap(a: Holdings, b: Holdings) -> tuple[float, pd.DataFrame]:
+    """Overlap % of two portfolios and the stocks they share.
 
-
-@st.cache_data(ttl=3 * 3600, show_spinner="Loading portfolio holdings...")
-def get_holdings(scheme_code: int, scheme_name: str) -> tuple[Optional[Holdings], str]:
-    """Cached for 3 hours (portfolios change monthly). Returns (holdings, "") or (None, error message).
-
-    Failures are cached too, so a blocked or slow source costs one wait, not one on every rerun.
+    Overlap = sum over common stocks of min(weight in A, weight in B), in % of each fund's net
+    assets: the part of the money that sits in the same stocks in both funds. Returns
+    (overlap %, table of common stocks with columns Holding, A (%), B (%), Common (%), biggest first).
     """
+    both = stock_weights(a).merge(stock_weights(b), on="Key", suffixes=(" A", " B"))
+    table = pd.DataFrame({
+        "Holding": both["Holding A"],
+        "A (%)": both["Weight (%) A"],
+        "B (%)": both["Weight (%) B"],
+        "Common (%)": both[["Weight (%) A", "Weight (%) B"]].min(axis=1),
+    }).sort_values("Common (%)", ascending=False, kind="stable").reset_index(drop=True)
+    return float(table["Common (%)"].sum()), table
+
+
+def overlap_matrix(portfolios: dict[str, Holdings]) -> pd.DataFrame:
+    """Pairwise overlap %, one row and one column per fund (the diagonal is left empty)."""
+    names = list(portfolios)
+    out = pd.DataFrame(index=names, columns=names, dtype=float)
+    for x, y in combinations(names, 2):
+        out.loc[x, y] = out.loc[y, x] = overlap(portfolios[x], portfolios[y])[0]
+    return out
+
+
+def overlap_level(pct: float) -> str:
+    """Plain-English reading of an overlap %: LOW under 30, MODERATE to 50, HIGH above (a common rule of thumb)."""
+    return "LOW" if pct < 30 else "MODERATE" if pct <= 50 else "HIGH"
+
+
+# ---------------------------------------------------------------------------
+# Loading
+# ---------------------------------------------------------------------------
+
+def get_holdings(scheme_code: int, scheme_name: str) -> tuple[Optional[Holdings], str]:
+    """This fund's latest portfolio, from its cached Groww page. Returns (holdings, "") or (None, error message)."""
+    page, error = get_fund_page(scheme_code, scheme_name)
+    if page is None:
+        return None, error.replace("fund details", "holdings")
     try:
-        return fetch_holdings(scheme_code, scheme_name), ""
+        return parse_scheme(page, str(page.get("search_id") or "")), ""
     except DataError as err:
         return None, str(err)
 
 
 if __name__ == "__main__":
-    holdings, error = None, ""
-    try:
-        holdings = fetch_holdings(118955, "HDFC Flexi Cap Fund - Growth Option - Direct Plan")
-    except DataError as err:
-        error = str(err)
+    holdings, error = get_holdings(118955, "HDFC Flexi Cap Fund - Growth Option - Direct Plan")
     if holdings is None:
         print(error)
     else:

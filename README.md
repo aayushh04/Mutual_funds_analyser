@@ -36,6 +36,11 @@ The app reads like a broker's research note ("Research Desk" design, dark theme;
   and every sector opened up into its stocks with each one's % of the fund and % of the sector. Debt funds
   are grouped by instrument (commercial paper, T-bills, bonds) instead; futures used as hedges are listed
   apart with negative weights so they don't shrink a stock sector.
+  - **Fund facts:** fund house, category, official benchmark, current fund managers and since when, expense
+    ratio, exit load, lock-in, minimum SIP and lump sum, portfolio turnover.
+- **Overlap:** how much of your funds' money sits in the same stocks: overlap % for every pair (the sum, over
+  stocks both hold, of the smaller weight), read as low / moderate / high, and the list of shared stocks with
+  each fund's weight. It answers "does a second fund add diversification, or the same stocks twice?"
 - **Client fit:** for a client meeting. Enter the client's risk appetite, goal and time horizon; the app follows an
   advisor's steps:
   1. Caps the risk where the horizon is short or the goal has a fixed date.
@@ -87,12 +92,13 @@ src/metrics.py       returns, CAGR, volatility, Sharpe, Sortino, drawdown, beta,
                      rating, category leaderboard
 src/sip.py           SIP backtest + XIRR (bisection)
 src/advisor.py       Client fit: risk caps, allocation, categories, fit score
-src/holdings.py      portfolio holdings: find the fund, parse, group by sector / instrument, cached 3h
+src/groww.py         fund pages from Groww: find the fund, fetch (cached 3h), fund facts
+src/holdings.py      portfolio holdings: parse, group by sector / instrument, portfolio overlap
 src/charts.py        Plotly figure builders (dark theme)
 src/ui.py            page CSS, research-note blocks (headline, rating, thesis), HTML tables, formatting
 src/content.py       tooltips, glossary, footer text
-tests/               234 pytest tests (known answers: CAGR, drawdown, XIRR, SIP; every client-fit profile;
-                     holdings parsing and grouping on sample data, no network)
+tests/               249 pytest tests (known answers: CAGR, drawdown, XIRR, SIP; every client-fit profile;
+                     holdings, overlap and fund facts on sample data, no network)
 .streamlit/          theme (colours, fonts)
 DESIGN.md            design system: colours, type, layout, rules
 ```
@@ -100,11 +106,11 @@ DESIGN.md            design system: colours, type, layout, rules
 **Data:** `https://api.mfapi.in/mf` (every scheme's code and name) and `https://api.mfapi.in/mf/{code}`
 (one fund's full daily NAV history). mfapi.in republishes AMFI's daily NAVs.
 
-**Holdings:** mfapi.in has no portfolio data, so the Fund deep-dive reads the holdings Groww shows on its public
-fund pages, through the unofficial JSON endpoints its website uses (search by fund name, matched back by AMFI
-code). They come from the fund house's SEBI-mandated monthly portfolio disclosure, so they are about a month
-old. The feed is undocumented and can change or be blocked; if it fails, the rest of the app keeps working
-and the tab says so. The AMC's own monthly portfolio file is the official record.
+**Holdings and fund facts:** mfapi.in has no portfolio or cost data, so the app reads what Groww shows on its
+public fund pages, through the unofficial JSON endpoints its website uses (search by fund name, matched back by
+AMFI code). Holdings come from the fund house's SEBI-mandated monthly portfolio disclosure, so they are about a
+month old. The feed is undocumented and can change or be blocked; if it fails, the rest of the app keeps
+working and the tab says so. The AMC's monthly portfolio file and factsheet are the official record.
 
 ## Run locally
 ```powershell

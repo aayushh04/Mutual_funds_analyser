@@ -4,14 +4,16 @@ import pandas as pd
 import pytest
 
 from src.data import DataError
+from src.groww import normalise, pick_match, search_query
 from src.holdings import (
     asset_mix,
     group_weights,
     holdings_in_group,
-    normalise,
+    overlap,
+    overlap_level,
+    overlap_matrix,
     parse_scheme,
-    pick_match,
-    search_query,
+    stock_weights,
     top_holdings,
     with_groups,
 )
@@ -53,6 +55,10 @@ def test_search_query_drops_plan_and_option():
     assert search_query("Parag Parikh Flexi Cap Fund - Direct Plan - Growth") == "Parag Parikh Flexi Cap Fund"
     assert search_query("Axis Small Cap Fund Direct Growth") == "Axis Small Cap Fund"
     assert search_query("Quant Small Cap Fund (Direct) Growth") == "Quant Small Cap Fund"
+    assert search_query("UTI - Flexi Cap Fund. - Direct Plan - Growth") == "UTI Flexi Cap Fund"
+    # A plan word inside the fund's own name stays.
+    assert search_query("Nippon India Growth Fund - Direct Plan Growth Plan - Growth Option") == "Nippon India Growth Fund"
+    assert search_query("Edelweiss Liquid Fund-Direct Plan-Growth Option") == "Edelweiss Liquid Fund"
 
 
 def test_normalise_makes_names_comparable():
@@ -143,3 +149,51 @@ def test_futures_are_grouped_apart_and_left_out_of_sectors():
     assert asset_mix(h)["Derivatives"] == pytest.approx(-20.0)
     assert securities_count(h) == 2 and has_derivatives(h)
     assert "Bank A Nov Future" not in set(top_holdings(h)["Holding"])
+
+
+# ---------- Overlap ----------
+
+def _fund(rows):
+    return parse_scheme({"scheme_name": "F", "holdings": rows}, "x")
+
+
+def _stock(name, weight, key=None):
+    row = _row(name, "Financial", "EQUITY", weight)
+    if key:
+        row["stock_search_id"] = key
+    return row
+
+
+def test_overlap_known_answer():
+    a = _fund([_stock("HDFC Bank Ltd", 10, "hdfc-bank"), _stock("ICICI Bank Ltd", 8, "icici-bank"),
+               _stock("Only In A", 30), _row("TREPS", "Unspecified", "CASH", 52, "TREPS")])
+    b = _fund([_stock("HDFC Bank Limited", 6, "hdfc-bank"), _stock("ICICI Bank Ltd", 9, "icici-bank"),
+               _stock("Only In B", 85)])
+    pct, common = overlap(a, b)
+    assert pct == pytest.approx(6 + 8)  # min(10, 6) + min(8, 9); cash is not a stock
+    assert list(common["Holding"]) == ["ICICI Bank Ltd", "HDFC Bank Ltd"]  # biggest common part first
+    assert list(common["Common (%)"]) == pytest.approx([8, 6])
+    assert overlap(b, a)[0] == pytest.approx(pct)  # symmetric
+
+
+def test_overlap_matches_by_name_without_a_stock_id_and_ignores_futures():
+    a = _fund([_stock("Infosys Ltd", 5), _row("Infosys Ltd Nov Future", "Technology", "EQUITY", -2, "Futures")])
+    b = _fund([_stock("INFOSYS LTD.", 4)])
+    assert overlap(a, b)[0] == pytest.approx(4)
+    assert len(stock_weights(a)) == 1
+
+
+def test_identical_and_disjoint_portfolios():
+    rows = [_stock("A", 60, "a"), _stock("B", 40, "b")]
+    assert overlap(_fund(rows), _fund(rows))[0] == pytest.approx(100)
+    assert overlap(_fund(rows), _fund([_stock("C", 100, "c")]))[0] == 0
+
+
+def test_overlap_matrix_and_levels():
+    f1, f2, f3 = (_fund([_stock("A", 50, "a"), _stock("B", 50, "b")]), _fund([_stock("A", 40, "a"), _stock("C", 60, "c")]),
+                  _fund([_stock("D", 100, "d")]))
+    mx = overlap_matrix({"one": f1, "two": f2, "three": f3})
+    assert mx.loc["one", "two"] == mx.loc["two", "one"] == pytest.approx(40)
+    assert mx.loc["one", "three"] == 0
+    assert pd.isna(mx.loc["one", "one"])
+    assert [overlap_level(v) for v in (10, 30, 50, 50.1)] == ["LOW", "MODERATE", "MODERATE", "HIGH"]

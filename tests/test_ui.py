@@ -188,3 +188,24 @@ def test_small_pct_for_holdings():
     assert _small_pct(-0.00005, 2) == "-<0.01%"
     assert _small_pct(0.04, 1) == "<0.1%"
     assert _small_pct(0.0, 2) == "0.00%"
+
+
+# ---------- Fund facts and overlap ----------
+
+def test_facts_tables():
+    from src.groww import parse_facts
+    from src.ui import facts_html
+    from tests.test_groww import PAGE
+    about, managers, costs = facts_html(parse_facts(PAGE))
+    assert "NIFTY 500 Total Return Index" in about and "Direct plan since" in about and "29% a year" in about
+    assert "<caption>Fund managers</caption>" in managers
+    assert managers.index("Dhruv Muchhal") < managers.index("Amit Ganatra") and "since Jun 2023" in managers
+    assert "Expense ratio (Direct)" in costs and "0.74% a year" in costs
+    assert 'class="mfa-long"' in costs and "Exit load of 1%" in costs
+    assert "Regular" not in costs
+
+
+def test_overlap_sentence_reads_the_level():
+    from src.ui import overlap_sentence
+    assert "overlap 62.0% (31 stocks in common): holding both is close to" in overlap_sentence("A", "B", 62, 31, "HIGH")
+    assert "1 stock in common" in overlap_sentence("A", "B", 3, 1, "LOW")
