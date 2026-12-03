@@ -122,22 +122,65 @@ def add_end_labels(fig: go.Figure, fmt: str = ",.0f", prefix: str = "",
     """Print each series' final value just past its last point, in the series colour (research-chart style).
 
     `names` maps a trace name to a short label written before the value, so lines are
-    identified by words and not by colour alone.
+    identified by words and not by colour alone. Labels whose lines end close together are
+    nudged apart vertically (at least END_LABEL_GAP_PX) so they never print on top of each other.
     """
-    widest = 0
+    labels = []  # (final value, text, colour)
     for trace in fig.data:
         if trace.x is None or len(trace.x) == 0 or trace.opacity is not None and trace.opacity < 0.5:
             continue
         y = float(trace.y[-1])
         label = (names or {}).get(trace.name, "")
-        text = f"{label} {prefix}{y:{fmt}}".strip()
-        widest = max(widest, len(text))
+        labels.append((y, f"{label} {prefix}{y:{fmt}}".strip(), trace.line.color))
+    shifts = _label_shifts(fig, [y for y, _, _ in labels])
+    for (y, text, color), shift in zip(labels, shifts):
         # Anchored to the plot's right edge (where every line ends), not to a date: a date-anchored
         # label makes plotly widen the x-axis to fit the text.
         fig.add_annotation(xref="paper", x=1, y=y, text=text, showarrow=False, xanchor="left", xshift=6,
-                           font=dict(color=trace.line.color, size=12, family=FONT))
+                           yshift=shift, font=dict(color=color, size=12, family=FONT))
+    widest = max((len(text) for _, text, _ in labels), default=0)
     fig.update_layout(margin=dict(r=max(64, 14 + 7 * widest)))
     return fig
+
+
+END_LABEL_GAP_PX = 16  # one 12px line of text plus a little air
+
+
+def _label_shifts(fig: go.Figure, values: list[float]) -> list[float]:
+    """Vertical pixel shifts that keep end labels at least END_LABEL_GAP_PX apart.
+
+    Converts values to approximate pixels from the data range and the chart height. Labels that
+    would overlap are merged into a group, spaced one gap apart and centred on where they would
+    have been, so a crowded pair spreads both ways; labels with room stay exactly where they are.
+    """
+    if len(values) < 2:
+        return [0.0] * len(values)
+    data = pd.concat([pd.Series(t.y, dtype=float) for t in fig.data if t.y is not None and len(t.y)])
+    low, high = float(data.min()), float(data.max())
+    plot_px = max((fig.layout.height or 400) - 90, 100)  # minus margins, x-axis labels, range buttons
+    per_unit = plot_px / ((high - low) or 1.0)
+    order = sorted(range(len(values)), key=lambda i: values[i])
+    wanted = [values[i] * per_unit for i in order]
+
+    def span(group: list[float]) -> tuple[float, float]:
+        """(lowest, highest) pixel position of a group spaced one gap apart around its centre."""
+        mid, half = sum(group) / len(group), (len(group) - 1) * END_LABEL_GAP_PX / 2
+        return mid - half, mid + half
+
+    groups = [[px] for px in wanted]
+    merged = True
+    while merged:  # merge neighbouring groups until none overlap
+        merged = False
+        for j in range(len(groups) - 1):
+            if span(groups[j])[1] + END_LABEL_GAP_PX > span(groups[j + 1])[0]:
+                groups[j:j + 2] = [groups[j] + groups[j + 1]]
+                merged = True
+                break
+    placed = [span(g)[0] + k * END_LABEL_GAP_PX for g in groups for k in range(len(g))]
+    shifts = [0.0] * len(values)
+    for i, want, got in zip(order, wanted, placed):
+        shifts[i] = got - want
+    return shifts
 
 
 def rebased_chart(rebased: pd.DataFrame, colors: dict[str, str], bench_name: str,
@@ -221,6 +264,39 @@ def sip_chart(timelines: dict[str, pd.DataFrame], colors: dict[str, str], bench_
         color = BENCH_COLOR if is_bench else colors.get(name, BENCH_COLOR)
         fig.add_trace(_line(name, tl["Value"], color, is_bench, ".2f", focus, scale=lakh, prefix="Rs ", suffix=" L"))
     return _layout(fig, "Value (Rs lakh)", ".1f")
+
+
+def allocation_chart(groups: pd.DataFrame, color: str, max_bars: int = 14) -> go.Figure:
+    """Horizontal bars: % of the fund in each sector (or instrument type), biggest at the top.
+
+    `groups` has columns Group, Weight (%), Holdings (from holdings.group_weights). One colour, the
+    fund's own; every bar carries its value, so nothing is read from colour. Groups past `max_bars`
+    and negative ones (net payables) are folded into "All others".
+    """
+    data = groups[groups["Weight (%)"] > 0]
+    if len(data) > max_bars:
+        rest = data.iloc[max_bars - 1:]
+        data = pd.concat([data.iloc[:max_bars - 1], pd.DataFrame(
+            [{"Group": "All others", "Weight (%)": rest["Weight (%)"].sum(), "Holdings": rest["Holdings"].sum()}])])
+    data = data.iloc[::-1]  # plotly draws the first row at the bottom
+    fig = go.Figure(go.Bar(
+        x=data["Weight (%)"], y=data["Group"], orientation="h", customdata=data["Holdings"],
+        marker=dict(color=color, line=dict(width=0), cornerradius=3),
+        # The en spaces keep each value clear of its bar end.
+        text=[f" {w:.1f}%" for w in data["Weight (%)"]], textposition="outside", cliponaxis=False,
+        textfont=dict(color=TEXT, size=12, family=FONT),
+        hovertemplate="%{y}: %{x:.2f}% of the fund · %{customdata} holdings<extra></extra>",
+    ))
+    fig = _layout(fig, "", "", height=max(220, 30 * len(data) + 40), time_axis=False)
+    # Fixed left margin from the longest label: plotly measures labels before the web font loads,
+    # so its own automatic margin cuts off the first letters.
+    left = 16 + int(7.2 * max(len(str(g)) for g in data["Group"]))
+    fig.update_layout(showlegend=False, hovermode="closest", bargap=0.3, margin=dict(l=left, r=60, t=4, b=4),
+                      dragmode=False)
+    fig.update_xaxes(visible=False, showspikes=False, range=[0, float(data["Weight (%)"].max()) * 1.12])
+    fig.update_yaxes(automargin=False, gridcolor="rgba(0,0,0,0)", tickfont=dict(color=TEXT, size=12),
+                     ticksuffix="  ")
+    return fig
 
 
 def _alpha(hex_color: str, alpha: float) -> str:

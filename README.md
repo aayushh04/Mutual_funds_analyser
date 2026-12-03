@@ -8,6 +8,10 @@ consistency and SIP outcomes, against a Nifty 50 benchmark. It uses free daily N
 
 ![Summary tab](docs/screenshots/summary.png)
 
+| Fund deep-dive (1 to 10 years) | Portfolio holdings by sector |
+|---|---|
+| ![Fund deep-dive](docs/screenshots/fund-deep-dive.png) | ![Holdings](docs/screenshots/holdings.png) |
+
 | Top funds in a category | Phone |
 |---|---|
 | ![Top funds](docs/screenshots/top-funds.png) | <img src="docs/screenshots/phone.png" alt="Phone view" width="260"> |
@@ -20,10 +24,18 @@ consistency and SIP outcomes, against a Nifty 50 benchmark. It uses free daily N
 The app reads like a broker's research note ("Research Desk" design, dark theme; see [DESIGN.md](DESIGN.md)).
 - **Header bar:** pick 1 to 4 funds, **Add fund** searches all schemes (a toggle keeps only Direct plan + Growth option), choose the period, and set the benchmark and risk-free rate.
 - **Benchmark:** a Nifty 50 index fund's NAV, used as a proxy for the index. You can change it.
-- **Periods:** 1Y, 3Y, 5Y, 10Y, since inception, or custom dates. The risk-free rate can be edited (default 6.5%).
+- **Periods:** any whole number of years from 1 to 10, since inception, or custom dates. The Summary's rating,
+  key data, rating table, full metrics table and chart all follow it, for every fund at once. The risk-free rate can be edited (default 6.5%).
 - **Headline:** one sentence naming the leading fund, e.g. "Flexi cap comparison: HDFC Flexi Cap Fund leads on return and risk-adjusted return".
 - **Summary:** a computed rating (OUTPERFORM when CAGR beats the benchmark and alpha is positive, UNDERPERFORM when both are worse, IN-LINE otherwise), key data, three plain-English reasons (return, risk, skill), a rating table and a relative-performance chart. Below it, the full metrics table: best values starred, a hover definition on every metric, CSV download.
 - **Spotlight:** highlight one fund across every chart and table.
+- **Fund deep-dive:** pick one fund and look back 1 to 10 years (a slider). A one-line verdict, the rating and key
+  data for that window, growth of Rs 100 against the benchmark, and a year-by-year table: each 12-month return
+  next to the benchmark's, and the CAGR from that year's start to today. Below it, the latest **portfolio**:
+  fund size, number of holdings, top-10 concentration, the stock / debt / cash split, a sector allocation chart,
+  and every sector opened up into its stocks with each one's % of the fund and % of the sector. Debt funds
+  are grouped by instrument (commercial paper, T-bills, bonds) instead; futures used as hedges are listed
+  apart with negative weights so they don't shrink a stock sector.
 - **Client fit:** for a client meeting. Enter the client's risk appetite, goal and time horizon; the app follows an
   advisor's steps:
   1. Caps the risk where the horizon is short or the goal has a fixed date.
@@ -75,16 +87,24 @@ src/metrics.py       returns, CAGR, volatility, Sharpe, Sortino, drawdown, beta,
                      rating, category leaderboard
 src/sip.py           SIP backtest + XIRR (bisection)
 src/advisor.py       Client fit: risk caps, allocation, categories, fit score
+src/holdings.py      portfolio holdings: find the fund, parse, group by sector / instrument, cached 3h
 src/charts.py        Plotly figure builders (dark theme)
 src/ui.py            page CSS, research-note blocks (headline, rating, thesis), HTML tables, formatting
 src/content.py       tooltips, glossary, footer text
-tests/               217 pytest tests (known answers: CAGR, drawdown, XIRR, SIP; every client-fit profile)
+tests/               234 pytest tests (known answers: CAGR, drawdown, XIRR, SIP; every client-fit profile;
+                     holdings parsing and grouping on sample data, no network)
 .streamlit/          theme (colours, fonts)
 DESIGN.md            design system: colours, type, layout, rules
 ```
 
 **Data:** `https://api.mfapi.in/mf` (every scheme's code and name) and `https://api.mfapi.in/mf/{code}`
 (one fund's full daily NAV history). mfapi.in republishes AMFI's daily NAVs.
+
+**Holdings:** mfapi.in has no portfolio data, so the Fund deep-dive reads the holdings Groww shows on its public
+fund pages, through the unofficial JSON endpoints its website uses (search by fund name, matched back by AMFI
+code). They come from the fund house's SEBI-mandated monthly portfolio disclosure, so they are about a month
+old. The feed is undocumented and can change or be blocked; if it fails, the rest of the app keeps working
+and the tab says so. The AMC's own monthly portfolio file is the official record.
 
 ## Run locally
 ```powershell

@@ -21,7 +21,7 @@ import pandas as pd
 
 TRADING_DAYS = 252
 DAYS_PER_YEAR = 365
-PERIOD_YEARS = {"1Y": 1, "3Y": 3, "5Y": 5, "10Y": 10}
+PERIOD_YEARS = {f"{n}Y": n for n in range(1, 11)}  # "1Y" -> 1 ... "10Y" -> 10
 # A period's start date often falls on a weekend or holiday. If a fund's first NAV
 # is within this many days of the requested start, we still treat it as covering the period.
 START_TOLERANCE_DAYS = 7
@@ -384,6 +384,43 @@ def calendar_year_returns(nav: pd.Series) -> pd.Series:
     returns = year_end.pct_change().dropna()
     returns.index.name = "year"
     return returns
+
+
+def trailing_years(nav: pd.Series, end: pd.Timestamp, years: int) -> pd.DataFrame:
+    """Year-by-year view of the last `years` years, counted back from `end`.
+
+    Row k (1 = most recent) covers the 12 months from end - k years to end - (k - 1) years:
+      Return: the return in those 12 months alone.
+      CAGR:   the yearly return over the whole last k years (from end - k years to end).
+    Each boundary uses the last NAV on or before that date. Rows stop where the fund
+    has no NAV within START_TOLERANCE_DAYS of the boundary (it didn't exist yet).
+    """
+    nav = nav.loc[:end]
+    rows: list[dict[str, object]] = []
+    if len(nav) < 2:
+        return pd.DataFrame(columns=["From", "To", "Return", "CAGR"])
+    end_date, end_nav = nav.index[-1], float(nav.iloc[-1])
+
+    def on_or_before(day: pd.Timestamp) -> Optional[tuple[pd.Timestamp, float]]:
+        """(NAV date, NAV) you'd have bought at on `day`, as in slice_nav."""
+        if nav.index[0] > day + pd.Timedelta(days=START_TOLERANCE_DAYS):
+            return None
+        before = nav.loc[:day]
+        s = before if not before.empty else nav.iloc[:1]
+        return s.index[-1], float(s.iloc[-1])
+
+    for k in range(1, years + 1):
+        start, stop = end_date - pd.DateOffset(years=k), end_date - pd.DateOffset(years=k - 1)
+        first = on_or_before(start)
+        last = (end_date, end_nav) if k == 1 else on_or_before(stop)
+        if first is None or last is None:
+            break
+        days = (end_date - first[0]).days  # same day count as cagr(), so row N matches the N-year CAGR
+        rows.append({"From": start, "To": stop, "Return": last[1] / first[1] - 1,
+                     "CAGR": (end_nav / first[1]) ** (DAYS_PER_YEAR / days) - 1 if days > 0 else None})
+    out = pd.DataFrame(rows, columns=["From", "To", "Return", "CAGR"])
+    out.index = range(1, len(out) + 1)
+    return out
 
 
 # ---------------------------------------------------------------------------

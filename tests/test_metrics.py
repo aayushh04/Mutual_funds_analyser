@@ -191,3 +191,46 @@ def test_leaderboard_ranks_by_cagr_and_skips_short_histories():
 def test_leaderboard_empty():
     top, n = m.leaderboard({}, 3, pd.Timestamp("2026-01-01"), 0.065)
     assert n == 0 and top.empty
+
+
+# ---------- Trailing year-by-year (Fund deep-dive) ----------
+
+def _yearly_nav(values, end="2026-12-01"):
+    """One NAV per year boundary, oldest first, ending on `end` (e.g. 100 -> 110 -> 121)."""
+    end = pd.Timestamp(end)
+    dates = [end - pd.DateOffset(years=len(values) - 1 - i) for i in range(len(values))]
+    return pd.Series(values, index=pd.DatetimeIndex(dates), dtype=float)
+
+
+def test_trailing_years_known_answers():
+    nav = _yearly_nav([100.0, 110.0, 99.0, 118.8])  # +10%, -10%, +20% (oldest to newest)
+    t = m.trailing_years(nav, nav.index[-1], 3)
+    assert list(t.index) == [1, 2, 3]
+    assert t.loc[1, "Return"] == pytest.approx(0.20)
+    assert t.loc[2, "Return"] == pytest.approx(-0.10)
+    assert t.loc[3, "Return"] == pytest.approx(0.10)
+    assert t.loc[1, "CAGR"] == pytest.approx(0.20, abs=1e-12)
+    # 3 years: 100 -> 118.8; the day count includes one leap day, as cagr() does
+    days = (nav.index[-1] - nav.index[0]).days
+    assert t.loc[3, "CAGR"] == pytest.approx(1.188 ** (365 / days) - 1, rel=1e-12)
+
+
+def test_trailing_years_last_row_matches_period_cagr():
+    nav = make_nav(np.linspace(100, 190, 2200), start="2020-06-01")
+    end = nav.index[-1]
+    t = m.trailing_years(nav, end, 5)
+    assert t.loc[5, "CAGR"] == pytest.approx(m.cagr(m.slice_nav(nav, end - pd.DateOffset(years=5), end)), rel=1e-12)
+
+
+def test_trailing_years_stop_where_history_runs_out():
+    nav = _yearly_nav([100.0, 110.0, 121.0])  # only 2 years of history
+    t = m.trailing_years(nav, nav.index[-1], 5)
+    assert len(t) == 2
+    assert m.trailing_years(nav.iloc[:1], nav.index[0], 3).empty
+
+
+def test_every_period_from_1_to_10_years():
+    end = pd.Timestamp("2026-12-01")
+    assert list(m.PERIOD_YEARS) == [f"{n}Y" for n in range(1, 11)]
+    assert m.period_start(end, "7Y") == pd.Timestamp("2019-12-01")
+    assert m.period_start(end, "Since inception") is None

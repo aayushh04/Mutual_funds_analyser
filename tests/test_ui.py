@@ -156,3 +156,35 @@ def test_metrics_table_marks_best_with_hidden_text():
 ])
 def test_short_name_handles_inconsistent_suffixes(raw, expected):
     assert short_name(raw, 80) == expected
+
+
+# ---------- Fund deep-dive ----------
+
+def test_deep_dive_sentence_one_and_many_years():
+    from src.ui import deep_dive_sentence
+    one = deep_dive_sentence("HDFC Flexi Cap Fund", 1, 0.12, 0.08, 11_200)
+    assert "Over the last year, HDFC Flexi Cap Fund returned 12.00% against 8.00%" in one
+    assert "Rs 11,200" in one
+    five = deep_dive_sentence("X", 5, 0.15, None, None)
+    assert "grew at 15.00% a year." in five and "benchmark" not in five
+
+
+def test_trailing_table_rows_and_gap():
+    from src.ui import trailing_table_html
+    rows = pd.DataFrame({"From": [pd.Timestamp("2025-12-01"), pd.Timestamp("2024-12-01")],
+                         "To": [pd.Timestamp("2026-12-01"), pd.Timestamp("2025-12-01")],
+                         "Return": [0.10, -0.05], "CAGR": [0.10, 0.02]}, index=[1, 2])
+    bench = rows.iloc[:1].assign(Return=[0.08], CAGR=[0.08])
+    out = trailing_table_html(rows, bench, "#3987e5")
+    assert out.count("<tr><th scope=\"row\">") == 2
+    assert "+2.00 pts" in out and "Year 2" in out
+    assert out.count("—") == 3  # benchmark has no year 2: return, gap and CAGR are blank
+
+
+def test_small_pct_for_holdings():
+    from src.ui import _small_pct
+    assert _small_pct(7.4912, 2) == "7.49%"
+    assert _small_pct(0.003, 2) == "<0.01%"
+    assert _small_pct(-0.00005, 2) == "-<0.01%"
+    assert _small_pct(0.04, 1) == "<0.1%"
+    assert _small_pct(0.0, 2) == "0.00%"

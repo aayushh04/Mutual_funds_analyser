@@ -34,11 +34,26 @@ from src.data import (
     get_scheme_list,
     live_navs,
 )
+from src.holdings import (
+    DERIVATIVES,
+    asset_mix,
+    get_holdings,
+    group_weights,
+    has_derivatives,
+    holdings_in_group,
+    securities_count,
+    top_holdings,
+    with_groups,
+)
 from src.sip import run_sip
 from src.ui import (
     PAGE_CSS,
     brief_names,
     category_label,
+    deep_dive_sentence,
+    holdings_table_html,
+    portfolio_box_html,
+    trailing_table_html,
     entity_table_html,
     fund_list_html,
     fund_ratings,
@@ -70,8 +85,9 @@ DEFAULT_FUNDS = [
 ]
 MAX_FUNDS = 4
 SEARCH_SHOWN = 8
-PERIODS = {"1Y": "1 year", "3Y": "3 years", "5Y": "5 years", "10Y": "10 years",
+PERIODS = {**{f"{n}Y": "1 year" if n == 1 else f"{n} years" for n in range(1, 11)},
            "Since inception": "Since inception", "Custom": "Custom dates"}
+DEFAULT_PERIOD = "5Y"
 CHART = dict(config={"displayModeBar": False}, theme=None)  # our own chart styling, not Streamlit's
 
 st.set_page_config(page_title="MF Analyser Research", page_icon=":material/query_stats:", layout="wide",
@@ -141,7 +157,8 @@ with add_col.popover("Add fund", icon=":material/add:", width="stretch"):
                               disabled=full, width="stretch")
             if full:
                 st.caption(f"You're comparing {MAX_FUNDS} funds, the maximum. Remove one to add another.")
-period = period_col.selectbox("Period", list(PERIODS), index=2, format_func=PERIODS.get,
+period = period_col.selectbox("Period", list(PERIODS), index=list(PERIODS).index(DEFAULT_PERIOD),
+                              format_func=PERIODS.get,
                               label_visibility="collapsed")
 with settings_col.popover("Benchmark", icon=":material/tune:", width="stretch"):
     bench_query = st.text_input("Find another benchmark", placeholder="e.g. nifty 100 index")
@@ -215,7 +232,7 @@ full_bench = bench.nav.loc[:end]
 too_short = [n for n, s in sliced.items() if s is None]
 table = m.metrics_table(sliced, bench_name, bench_sliced, rf)
 
-period_word = {"1Y": "1 year", "3Y": "3 years", "5Y": "5 years", "10Y": "10 years"}.get(period, "period")
+period_word = PERIODS[period] if period in m.PERIOD_YEARS else "period"
 if period == "Since inception":
     meta = f"Since each fund's first NAV, to {end:%d %b %Y} · Rf {rf_pct:.2f}%"
 elif period == "Custom":
@@ -240,8 +257,9 @@ if len(fund_names) > 1:
                                 help="Highlight one fund across every chart and table.")
     focus = None if pick in (None, "all") else pick
 
-tab_sum, tab_fit, tab_top, tab_risk, tab_roll, tab_cal, tab_sip, tab_learn = st.tabs(
-    ["Summary", "Client fit", "Top funds", "Risk", "Consistency", "Calendar years", "SIP backtest", "Glossary"]
+tab_sum, tab_deep, tab_fit, tab_top, tab_risk, tab_roll, tab_cal, tab_sip, tab_learn = st.tabs(
+    ["Summary", "Fund deep-dive", "Client fit", "Top funds", "Risk", "Consistency", "Calendar years", "SIP backtest",
+     "Glossary"]
 )
 
 # ---------------------------------------------------------------------------
@@ -297,6 +315,95 @@ with tab_sum:
         [(n, f.fund_house, f.scheme_category, f.inception_date) for n, f in funds.items()]
         + [(bench_name, bench.fund_house, bench.scheme_category, bench.inception_date)],
         colors, bench_name, shorts, focus))
+
+# ---------------------------------------------------------------------------
+# Fund deep-dive: one fund over the last N years (1 to 10), then what it owns, sector by sector
+# ---------------------------------------------------------------------------
+with tab_deep:
+    st.caption(f"One fund in detail, up to {end:%d %b %Y}. Uses its own number of years, not the header period.")
+    if st.session_state.get("dd_fund") not in fund_names:
+        st.session_state.dd_fund = focus or fund_names[0]
+    pick_col, years_col, _ = st.columns([2.2, 2, 1.8], gap="medium", vertical_alignment="bottom")
+    dd_fund = pick_col.selectbox("Fund", fund_names, key="dd_fund", format_func=lambda n: short_name(n, 70))
+    dd_nav = full_nav[dd_fund]
+    tolerance = pd.Timedelta(days=m.START_TOLERANCE_DAYS)
+    dd_max = max([k for k in range(1, 11) if dd_nav.index[0] <= end - pd.DateOffset(years=k) + tolerance], default=0)
+
+    if dd_max == 0:
+        st.info(f"{shorts[dd_fund]} has less than a year of NAV history (since {funds[dd_fund].inception_date:%b %Y}), "
+                "so there is no yearly performance to show yet.")
+    else:
+        if dd_max == 1:
+            dd_years = 1
+            years_col.caption("Only 1 year of history is available.")
+        else:
+            dd_years = years_col.slider("Years", 1, dd_max, min(5, dd_max),
+                                        help=f"Look back 1 to {dd_max} years from the latest NAV.")
+        dd_start = end - pd.DateOffset(years=dd_years)
+        f_slice, b_slice = m.slice_nav(dd_nav, dd_start, end), m.slice_nav(full_bench, dd_start, end)
+        dd_table = m.metrics_table({dd_fund: f_slice}, bench_name, b_slice, rf)
+        f_years, b_years = m.trailing_years(dd_nav, end, dd_years), m.trailing_years(full_bench, end, dd_years)
+        b_cagr = b_years["CAGR"].iloc[-1] if len(b_years) == dd_years else None
+        final = 10_000 * (1 + m.absolute_return(f_slice)) if f_slice is not None else None
+        st.html(deep_dive_sentence(shorts[dd_fund], dd_years, f_years["CAGR"].iloc[-1], b_cagr, final))
+
+        word = "1 year" if dd_years == 1 else f"{dd_years} years"
+        left, right = st.columns([3.2, 9.6], gap="large")
+        with left:
+            verdict = fund_ratings(dd_table, [dd_fund], bench_name)[dd_fund]
+            st.html(rating_box_html(dd_fund, verdict, shorts[bench_name], shorts))
+            st.html(key_data_html(dd_table, dd_fund, funds[dd_fund].inception_date, word))
+        with right:
+            with st.container(border=True):
+                st.html('<h2 class="mfa-h">Growth of Rs 100</h2>')
+                pair = {dd_fund: f_slice, **({bench_name: b_slice} if b_slice is not None else {})}
+                dd_rebased = m.growth_of_investment(pd.concat(pair, axis=1), amount=100)
+                st.html(f'<p class="mfa-sub">Invested on {dd_rebased.index[0]:%d %b %Y}</p>')
+                st.plotly_chart(charts.rebased_chart(dd_rebased, colors, bench_name, None, briefs), **CHART)
+        st.header("Year by year", anchor=False)
+        st.html(trailing_table_html(f_years, b_years, colors[dd_fund]))
+        st.caption("Each row is a 12-month period counted back from the latest NAV, so Year 1 is the last 12 months. "
+                   "'CAGR from then to today' is the yearly return from the start of that row to now: the Year "
+                   f"{dd_years} row matches the {word} CAGR in Key data.")
+
+    st.header("Portfolio holdings", anchor=False)
+    holdings, holdings_error = get_holdings(int(funds[dd_fund].scheme_code), dd_fund)
+    if holdings is None:
+        st.info(f"{holdings_error} The fund house publishes the official portfolio every month on its website.")
+    else:
+        grouped = with_groups(holdings)
+        groups = group_weights(grouped)
+        group_word = "sector" if holdings.by_sector else "instrument type"
+        top10 = top_holdings(holdings)
+        left, right = st.columns([3.2, 9.6], gap="large")
+        with left:
+            st.html(portfolio_box_html(holdings.aum_cr, holdings.portfolio_date, securities_count(holdings),
+                                       float(top10["Weight (%)"].sum()), asset_mix(holdings),
+                                       (str(groups["Group"].iloc[0]), float(groups["Weight (%)"].iloc[0])),
+                                       group_word))
+            st.html('<h2 class="mfa-h" style="margin-top:22px">Top 10 holdings</h2>')
+            st.html(holdings_table_html(top10, "Top 10 holdings by weight"))
+        with right:
+            st.html(f'<h2 class="mfa-h">{"Sector allocation" if holdings.by_sector else "Allocation by instrument"}</h2>')
+            st.plotly_chart(charts.allocation_chart(groups, colors[dd_fund]), **CHART)
+            st.html(f'<h2 class="mfa-h">Inside each {group_word}</h2>')
+            for i, g in groups.iterrows():
+                label = f'{g["Group"]} · {g["Weight (%)"]:.2f}% of the fund · {int(g["Holdings"])} holding' \
+                        + ("s" if g["Holdings"] != 1 else "")
+                with st.expander(label, expanded=i == 0):
+                    st.html(holdings_table_html(holdings_in_group(grouped, g["Group"]), f'Holdings in {g["Group"]}',
+                                                "Share of group (%)", f"% of {group_word}"))
+        st.caption(
+            f"Source: [Groww's public page for {holdings.fund_name}]({holdings.source_url}), which shows the fund house's "
+            "monthly portfolio disclosure. It is an unofficial feed and may lag or change; the AMC's own monthly file is "
+            "the official record. Weights are % of the fund's net assets. Direct and Regular plans hold the same "
+            "portfolio. "
+            + ("Stocks are grouped by sector; bonds, deposits, cash and REITs are listed separately so they don't "
+               "inflate a stock sector." if holdings.by_sector else
+               "This is mainly a debt fund, so holdings are grouped by instrument type instead of sector.")
+            + (f" {DERIVATIVES}: futures the fund has sold against stocks it holds, shown with negative weights. "
+               "Sector weights are the stocks held before these hedges." if has_derivatives(holdings) else "")
+            + " Cash can be slightly negative when the fund owes more than it is owed on that day.")
 
 # ---------------------------------------------------------------------------
 # Client fit: risk appetite + goal + horizon -> allocation -> categories -> best-fitting funds

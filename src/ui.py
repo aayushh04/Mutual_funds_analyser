@@ -150,6 +150,11 @@ button[role="tab"] p {{ font-weight: 600; }}
 .mfa-lb .mfa-table thead th:nth-child(-n+2) {{ text-align: left; }}
 .mfa-lb .mfa-table th[scope="row"] {{ min-width: 0; position: static; padding-left: 4px; }}
 .mfa-lb .mfa-table td.mfa-rank, .mfa-lb .mfa-table thead th:first-child {{ width: 26px; padding-right: 4px; }}
+/* Fund deep-dive: two-row header on the year-by-year table; holdings tables keep long names readable. */
+.mfa-yy .mfa-table thead th.mfa-cg {{ text-align: center; color: {INK}; border-bottom: 1px solid {LINE}; }}
+.mfa-yy .mfa-table thead th[rowspan] {{ vertical-align: bottom; }}
+.mfa-hold .mfa-table th[scope="row"] {{ position: static; min-width: 0; width: 60%; }}
+.mfa-hold .mfa-table thead th:first-child {{ position: static; }}
 
 @media (prefers-reduced-motion: reduce) {{
   .mfa-rating, .mfa-profile {{ animation: none; }}
@@ -733,3 +738,99 @@ def leaderboard_html(top: pd.DataFrame, title: str, qualified: int, years: int, 
     table = _table(f"{title}: top funds by CAGR", head, body)
     return (f'<div class="mfa-lb"><h2 class="mfa-h">{html.escape(title)}</h2>'
             f'<p class="mfa-sub">Top {len(top)} of {qualified} funds with {years}+ years of history</p>{table}</div>')
+
+
+# ---------------------------------------------------------------------------
+# Fund deep-dive: year-by-year performance and portfolio holdings
+# ---------------------------------------------------------------------------
+
+def _gap(fund: Optional[float], bench: Optional[float]) -> str:
+    """Fund minus benchmark in percentage points: '+2.31 pts'."""
+    if _missing(fund) or _missing(bench):
+        return "—"
+    return f"{(float(fund) - float(bench)) * 100:+.2f} pts"
+
+
+def trailing_table_html(fund_rows: pd.DataFrame, bench_rows: pd.DataFrame, color: str) -> str:
+    """Year-by-year table (newest year first): each 12 months' return, fund vs benchmark, and the CAGR from
+    the start of that year to today. Rows come from metrics.trailing_years."""
+    swatch = f'<span class="mfa-swatch" style="background:{color}" aria-hidden="true"></span>'
+    bench_sw = f'<span class="mfa-swatch" style="background:{BENCH_SWATCH}" aria-hidden="true"></span>'
+    head = (
+        '<tr><th scope="col" rowspan="2">12 months</th>'
+        '<th scope="colgroup" colspan="3" class="mfa-cg">Return in those 12 months</th>'
+        '<th scope="colgroup" colspan="2" class="mfa-cg">CAGR from then to today</th></tr>'
+        f'<tr><th scope="col">{swatch}Fund</th><th scope="col">{bench_sw}Benchmark</th><th scope="col">Fund ahead by</th>'
+        f'<th scope="col">{swatch}Fund</th><th scope="col">{bench_sw}Benchmark</th></tr>'
+    )
+    body = []
+    for k, row in fund_rows.iterrows():
+        b = bench_rows.loc[k] if k in bench_rows.index else None
+        b_ret, b_cagr = (None, None) if b is None else (b["Return"], b["CAGR"])
+        label = f'{row["From"]:%b %Y} – {row["To"]:%b %Y}'
+        body.append(
+            f'<tr><th scope="row">{label}<span class="mfa-cat">Year {k}</span></th>'
+            + _cell(pct(row["Return"]), False) + _cell(pct(b_ret), False) + _cell(_gap(row["Return"], b_ret), False)
+            + _cell(pct(row["CAGR"]), False) + _cell(pct(b_cagr), False) + "</tr>")
+    return (f'<div class="mfa-wrap mfa-yy"><table class="mfa-table"><caption>Year-by-year return of the fund and the '
+            f'benchmark</caption><thead>{head}</thead><tbody>{"".join(body)}</tbody></table></div>')
+
+
+def portfolio_box_html(fund_size_cr: Optional[float], as_of: Optional[pd.Timestamp], count: int,
+                       top10: float, mix: dict[str, float], biggest: tuple[str, float], group_word: str) -> str:
+    """Key data for a fund's portfolio, in the same style as the Summary's key data box."""
+    rows = [
+        ("Portfolio as of", f"{as_of:%d %b %Y}" if as_of is not None else "n/a"),
+        ("Fund size", inr(fund_size_cr) + " cr" if not _missing(fund_size_cr) else "n/a"),
+        ("Holdings", f"{count}"),
+        (f"Biggest {group_word}", f"{biggest[0]} ({biggest[1]:.1f}%)"),
+        ("Top 10 holdings", f"{top10:.1f}% of the fund"),
+    ] + [(f"In {k.lower()}", f"{v:.1f}%") for k, v in mix.items()]
+    body = "".join(f"<tr><td>{html.escape(k)}</td><td>{html.escape(v)}</td></tr>" for k, v in rows)
+    return f'<table class="mfa-kd"><caption>Portfolio</caption>{body}</table>'
+
+
+def _small_pct(value: Optional[float], decimals: int) -> str:
+    """A % already in percent units: 7.4912 -> '7.49%'; tiny non-zero values -> '<0.01%' (or '-<0.01%')."""
+    if _missing(value):
+        return "—"
+    v = float(value)
+    floor = 10 ** -decimals
+    if v != 0 and abs(v) < floor / 2:
+        return ("-" if v < 0 else "") + f"<{floor:.{decimals}f}%"
+    return f"{v:.{decimals}f}%"
+
+
+def holdings_table_html(rows: pd.DataFrame, caption: str, share_col: Optional[str] = None,
+                        share_label: str = "") -> str:
+    """Holdings with their weight in the fund (and, optionally, their share of a sector). When the rows mix
+    instrument types (bills and bonds, Indian and foreign shares), the type is shown under each name that
+    isn't a plain Indian share."""
+    mixed = rows["Instrument"].nunique() > 1
+    head = ['<th scope="col">Holding</th>', '<th scope="col">% of fund</th>']
+    if share_col:
+        head.append(f'<th scope="col">{html.escape(share_label)}</th>')
+    body = []
+    for _, r in rows.iterrows():
+        show = mixed and r["Instrument"] != "Equity"
+        sub = f'<span class="mfa-cat">{html.escape(r["Instrument"])}</span>' if show else ""
+        cells = f'<th scope="row">{html.escape(r["Holding"])}{sub}</th>' + _cell(_small_pct(r["Weight (%)"], 2), False)
+        if share_col:
+            cells += _cell(_small_pct(r[share_col], 1), False)
+        body.append(f"<tr>{cells}</tr>")
+    return f'<div class="mfa-hold">{_table(caption, head, body)}</div>'
+
+
+def deep_dive_sentence(fund_short: str, years: int, fund_cagr: Optional[float], bench_cagr: Optional[float],
+                       final_value: Optional[float]) -> str:
+    """One serif line: the fund's yearly return over the chosen years against the benchmark, and what
+    Rs 10,000 became."""
+    span = "the last year" if years == 1 else f"the last {years} years"
+    rate = "returned" if years == 1 else "grew at"
+    per = "" if years == 1 else " a year"
+    text = f"Over {span}, {html.escape(fund_short)} {rate} {pct(fund_cagr)}{per}"
+    if not _missing(bench_cagr):
+        text += f" against {pct(bench_cagr)} for the benchmark"
+    if not _missing(final_value):
+        text += f"; Rs 10,000 became {inr(final_value)}"
+    return f'<p class="mfa-lead">{text}.</p>'
