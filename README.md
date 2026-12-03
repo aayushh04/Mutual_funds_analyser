@@ -12,6 +12,10 @@ consistency and SIP outcomes, against a Nifty 50 benchmark. It uses free daily N
 |---|---|
 | ![Fund deep-dive](docs/screenshots/fund-deep-dive.png) | ![Holdings](docs/screenshots/holdings.png) |
 
+| Fund facts: managers, costs, exit load | Portfolio overlap between funds |
+|---|---|
+| ![Fund facts](docs/screenshots/fund-facts.png) | ![Portfolio overlap](docs/screenshots/overlap.png) |
+
 | Top funds in a category | Phone |
 |---|---|
 | ![Top funds](docs/screenshots/top-funds.png) | <img src="docs/screenshots/phone.png" alt="Phone view" width="260"> |
