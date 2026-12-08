@@ -156,6 +156,15 @@ button[role="tab"] p {{ font-weight: 600; }}
 .mfa-hold .mfa-table th[scope="row"] {{ position: static; min-width: 0; width: 60%; }}
 .mfa-hold .mfa-table thead th:first-child {{ position: static; }}
 .mfa-ov .mfa-table th[scope="row"] {{ width: auto; }}
+/* Long lists scroll inside a fixed height; the column heads stay in view. */
+.mfa-scroll .mfa-wrap {{ max-height: 540px; overflow-y: auto; }}
+.mfa-scroll .mfa-table thead th {{ position: sticky; top: 0; background: {GROUND}; z-index: 3; }}
+.mfa-lb .mfa-table td.mfa-rank {{ color: {MUTED}; }}
+.mfa-split .mfa-table th[scope="row"] {{ position: static; min-width: 0; white-space: nowrap; }}
+.mfa-split .mfa-table thead th:first-child {{ position: static; }}
+.mfa-split .mfa-table thead th {{ min-width: 0; }}
+.mfa-split .mfa-table th, .mfa-split .mfa-table td {{ padding-left: 6px; padding-right: 6px; }}
+.mfa-stock {{ font: 600 1.6rem/1.2 {SERIF}; color: {INK}; margin: 0; }}
 /* Key-data rows with long text (exit load): label on top, plain text below. */
 .mfa-kd tr.mfa-long td {{ text-align: left; font-weight: 400; color: {MUTED}; font-size: .9rem; line-height: 1.45; }}
 .mfa-kd tr.mfa-long td span {{ display: block; color: {INK}; font-size: .95rem; margin-bottom: 3px; }}
@@ -928,3 +937,85 @@ def overlap_matrix_html(matrix: pd.DataFrame, colors: dict[str, str], short_name
                         for c in names)
         body.append(f'<tr><th scope="row">{_swatch(r, colors, "")}{html.escape(short_names[r])}</th>{cells}</tr>')
     return f'<div class="mfa-hold mfa-ov">{_table("Overlap of every pair of funds", head, body)}</div>'
+
+
+def only_stocks_html(rows: pd.DataFrame, fund: str, color: str) -> str:
+    """Stocks only this fund of the pair holds, with their weight in it."""
+    sw = f'<span class="mfa-swatch" style="background:{color}" aria-hidden="true"></span>'
+    head_html = f'<h2 class="mfa-h">{sw}Only in {html.escape(fund)}</h2>'
+    if rows.empty:
+        return head_html + '<p class="mfa-sub">Every stock it holds is also in the other fund.</p>'
+    n = len(rows)
+    sub = f'{n} stock{"s" if n != 1 else ""}, {rows["Weight (%)"].sum():.1f}% of the fund'
+    head = ['<th scope="col">Stock</th>', '<th scope="col">% of fund</th>']
+    body = [f'<tr><th scope="row">{html.escape(r["Holding"])}</th>{_cell(_small_pct(r["Weight (%)"], 2), False)}</tr>'
+            for _, r in rows.iterrows()]
+    return (f'<div class="mfa-hold mfa-scroll">{head_html}<p class="mfa-sub">{sub}</p>'
+            f'{_table(f"Stocks only {fund} holds", head, body)}</div>')
+
+
+# ---------------------------------------------------------------------------
+# Nifty 50 stocks: which funds hold each one
+# ---------------------------------------------------------------------------
+
+def nifty_sentence(summary: pd.DataFrame, n_funds: int) -> str:
+    """The most and least widely held Nifty 50 stocks, in one serif line."""
+    if summary.empty:
+        return ""
+    top, low = summary.iloc[0], summary.iloc[-1]
+    return (f'<p class="mfa-lead">{html.escape(top["Stock"])} is in {top["Funds"]} of {n_funds} equity funds, '
+            f'the most of any Nifty 50 stock; {html.escape(low["Stock"])} is in the fewest ({low["Funds"]}).</p>')
+
+
+def stock_heading_html(stock: pd.Series) -> str:
+    """The picked stock's name, with its NSE symbol and sector underneath."""
+    return (f'<h2 class="mfa-stock">{html.escape(stock["Stock"])}</h2>'
+            f'<p class="mfa-sub" style="margin:4px 0 0">NSE: {html.escape(stock["Symbol"])} · '
+            f'{html.escape(stock["Sector"])}</p>')
+
+
+def stock_box_html(stock: pd.Series, holders: pd.DataFrame, n_funds: int,
+                   yours: Optional[tuple[int, int]] = None) -> str:
+    """Key data for one stock: how many funds hold it, its usual weight and its biggest holder.
+    `yours` is (your compared funds that hold it, your compared funds in the scan)."""
+    held = len(holders)
+    rows = [("Funds that hold it", f"{held} of {n_funds}"), ("Share of funds", f"{held / max(n_funds, 1) * 100:.0f}%")]
+    if held:
+        top = holders.iloc[0]
+        rows += [("Average weight where held", f"{holders['Weight (%)'].mean():.2f}%"),
+                 ("Median weight where held", f"{holders['Weight (%)'].median():.2f}%"),
+                 ("Biggest holder", f"{short_name(top['Fund'], 60)}, {top['Weight (%)']:.2f}% of the fund")]
+    if yours is not None and yours[1]:
+        rows.append(("Your funds holding it", f"{yours[0]} of {yours[1]}"))
+    return f'<table class="mfa-kd"><caption>Who holds it</caption>{_kd_rows(rows, wide=("Biggest holder",))}</table>'
+
+
+def category_split_html(split: pd.DataFrame) -> str:
+    """For one stock: how many funds in each category hold it."""
+    head = ['<th scope="col">Category</th>', '<th scope="col">Hold it</th>', '<th scope="col">Funds</th>',
+            '<th scope="col">Share</th>']
+    body = []
+    for _, r in split.iterrows():
+        share = f"{r['Share (%)']:.0f}%"
+        body.append(f'<tr><th scope="row">{html.escape(r["Category"])}</th>{_cell(str(r["Hold it"]), False)}'
+                    f'{_cell(str(r["Funds"]), False)}{_cell(share, False)}</tr>')
+    return (f'<div class="mfa-split"><h2 class="mfa-h" style="font-size:1.02rem;margin:18px 0 0">By category</h2>'
+            f'{_table("Funds holding this stock, by category", head, body)}</div>')
+
+
+def stock_holders_html(holders: pd.DataFrame, stock: str, in_comparison: set[int]) -> str:
+    """Every fund holding one stock, biggest weight first; funds being compared are marked."""
+    if holders.empty:
+        return f'<p class="mfa-sub">None of the scanned funds holds {html.escape(stock)}.</p>'
+    head = ['<th scope="col">#</th>', '<th scope="col">Fund</th>', '<th scope="col">% of fund</th>']
+    body = []
+    for i, r in holders.iterrows():
+        mark = (' <span class="mfa-tag" style="--rc:#d6b25e;--rt:rgba(214,178,94,.14)">IN COMPARISON</span>'
+                if int(r["scheme_code"]) in in_comparison else "")
+        body.append(f'<tr><td class="mfa-rank">{i + 1}</td>'
+                    f'<th scope="row">{html.escape(short_name(r["Fund"], 56))}{mark}'
+                    f'<span class="mfa-cat">{html.escape(r["Category"])}</span></th>'
+                    f'{_cell(_small_pct(r["Weight (%)"], 2), False)}</tr>')
+    return (f'<div class="mfa-lb mfa-scroll"><h2 class="mfa-h">Funds that hold it</h2>'
+            f'<p class="mfa-sub">Biggest weight first</p>{_table(f"Funds holding {stock}", head, body)}</div>')
+

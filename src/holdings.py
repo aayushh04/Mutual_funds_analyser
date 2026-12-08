@@ -191,6 +191,21 @@ def overlap(a: Holdings, b: Holdings) -> tuple[float, pd.DataFrame]:
     return float(table["Common (%)"].sum()), table
 
 
+def only_in(a: Holdings, b: Holdings) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Stocks only one fund of the pair holds: (in A but not B, in B but not A).
+
+    Each table has Holding and Weight (%), biggest first. Together with the common stocks they
+    cover every stock either fund holds.
+    """
+    wa, wb = stock_weights(a), stock_weights(b)
+
+    def rest(x: pd.DataFrame, y: pd.DataFrame) -> pd.DataFrame:
+        out = x.loc[~x["Key"].isin(y["Key"]), ["Holding", "Weight (%)"]]
+        return out.sort_values("Weight (%)", ascending=False, kind="stable").reset_index(drop=True)
+
+    return rest(wa, wb), rest(wb, wa)
+
+
 def overlap_matrix(portfolios: dict[str, Holdings]) -> pd.DataFrame:
     """Pairwise overlap %, one row and one column per fund (the diagonal is left empty)."""
     names = list(portfolios)

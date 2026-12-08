@@ -9,6 +9,7 @@ from src.holdings import (
     asset_mix,
     group_weights,
     holdings_in_group,
+    only_in,
     overlap,
     overlap_level,
     overlap_matrix,
@@ -174,6 +175,18 @@ def test_overlap_known_answer():
     assert list(common["Holding"]) == ["ICICI Bank Ltd", "HDFC Bank Ltd"]  # biggest common part first
     assert list(common["Common (%)"]) == pytest.approx([8, 6])
     assert overlap(b, a)[0] == pytest.approx(pct)  # symmetric
+
+
+def test_only_in_lists_each_funds_own_stocks():
+    a = _fund([_stock("HDFC Bank Ltd", 10, "hdfc-bank"), _stock("Small A", 2, "sa"), _stock("Big A", 30, "ba"),
+               _row("TREPS", "Unspecified", "CASH", 58, "TREPS")])
+    b = _fund([_stock("HDFC Bank Limited", 6, "hdfc-bank"), _stock("Only In B", 94, "ob")])
+    only_a, only_b = only_in(a, b)
+    assert list(only_a["Holding"]) == ["Big A", "Small A"]  # biggest first; cash is not a stock
+    assert list(only_a["Weight (%)"]) == pytest.approx([30, 2])
+    assert list(only_b["Holding"]) == ["Only In B"]
+    same = only_in(a, a)
+    assert same[0].empty and same[1].empty
 
 
 def test_overlap_matches_by_name_without_a_stock_id_and_ignores_futures():

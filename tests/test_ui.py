@@ -209,3 +209,45 @@ def test_overlap_sentence_reads_the_level():
     from src.ui import overlap_sentence
     assert "overlap 62.0% (31 stocks in common): holding both is close to" in overlap_sentence("A", "B", 62, 31, "HIGH")
     assert "1 stock in common" in overlap_sentence("A", "B", 3, 1, "LOW")
+
+
+def test_only_stocks_table():
+    from src.ui import only_stocks_html
+    rows = pd.DataFrame({"Holding": ["Big A", "Small A"], "Weight (%)": [30.0, 2.004]})
+    out = only_stocks_html(rows, "PPFAS", "#123456")
+    assert "Only in PPFAS" in out and "2 stocks, 32.0% of the fund" in out and "mfa-scroll" in out
+    assert out.index("Big A") < out.index("Small A") and "2.00%" in out
+    assert "also in the other fund" in only_stocks_html(rows.iloc[0:0], "PPFAS", "#123456")
+
+
+# ---------- Nifty 50 stocks ----------
+
+def _holders():
+    return pd.DataFrame({"scheme_code": [11, 22, 33], "Fund": ["Fund A - Direct Plan - Growth", "Fund B - Direct Growth",
+                                                               "Fund C - Direct Growth"],
+                         "Category": ["Large cap", "Flexi cap", "Large cap"], "Weight (%)": [9.5, 4.0, 1.5]})
+
+
+def test_stock_box_and_holders_list():
+    from src.ui import stock_box_html, stock_heading_html, stock_holders_html
+    stock = pd.Series({"Symbol": "HDFCBANK", "Stock": "HDFC Bank", "Sector": "Financial Services"})
+    heading = stock_heading_html(stock)
+    assert ">HDFC Bank</h2>" in heading and "NSE: HDFCBANK · Financial Services" in heading
+    box = stock_box_html(stock, _holders(), 10, (1, 2))
+    assert "<caption>Who holds it</caption>" in box and "3 of 10" in box and "30%" in box
+    assert "<td>5.00%</td>" in box and "Fund A, 9.50% of the fund" in box  # average and biggest holder
+    assert "Your funds holding it" in box and "1 of 2" in box
+    assert "Your funds" not in stock_box_html(stock, _holders(), 10, (0, 0))
+    listing = stock_holders_html(_holders(), "HDFC Bank Ltd", {22})
+    assert listing.count("IN COMPARISON") == 1 and listing.index("Fund A") < listing.index("Fund B")
+    assert "None of the scanned funds" in stock_holders_html(_holders().iloc[0:0], "X", set())
+
+
+def test_nifty_sentence_and_category_split():
+    from src.ui import category_split_html, nifty_sentence
+    summary = pd.DataFrame({"Stock": ["ICICI Bank Ltd", "Jio Financial Services Ltd"], "Funds": [145, 7]})
+    assert "ICICI Bank Ltd is in 145 of 225 equity funds" in nifty_sentence(summary, 225)
+    assert "Jio Financial Services Ltd is in the fewest (7)" in nifty_sentence(summary, 225)
+    split = pd.DataFrame({"Category": ["Large cap"], "Hold it": [33], "Funds": [35], "Share (%)": [94.2857]})
+    assert "94%" in category_split_html(split) and "Large cap" in category_split_html(split)
+

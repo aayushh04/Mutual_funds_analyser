@@ -44,6 +44,7 @@ from src.holdings import (
     group_weights,
     has_derivatives,
     holdings_in_group,
+    only_in,
     overlap,
     overlap_level,
     overlap_matrix,
@@ -53,14 +54,18 @@ from src.holdings import (
     with_groups,
 )
 from src.sip import run_sip
+from src.stocks import category_breakdown, holders_of, load_snapshot, stock_summary
 from src.ui import (
     PAGE_CSS,
     brief_names,
     category_label,
+    category_split_html,
     common_stocks_html,
     deep_dive_sentence,
     facts_html,
     holdings_table_html,
+    nifty_sentence,
+    only_stocks_html,
     overlap_box_html,
     overlap_matrix_html,
     overlap_sentence,
@@ -86,6 +91,9 @@ from src.ui import (
     rating_summary_html,
     short_name,
     sleeve_html,
+    stock_box_html,
+    stock_heading_html,
+    stock_holders_html,
     thesis_html,
     volatility_peak_note,
     year_table_html,
@@ -269,9 +277,10 @@ if len(fund_names) > 1:
                                 help="Highlight one fund across every chart and table.")
     focus = None if pick in (None, "all") else pick
 
-tab_sum, tab_deep, tab_overlap, tab_fit, tab_top, tab_risk, tab_roll, tab_cal, tab_sip, tab_learn = st.tabs(
-    ["Summary", "Fund deep-dive", "Overlap", "Client fit", "Top funds", "Risk", "Consistency", "Calendar years",
-     "SIP backtest", "Glossary"]
+(tab_sum, tab_deep, tab_overlap, tab_stocks, tab_fit, tab_top, tab_risk, tab_roll, tab_cal, tab_sip,
+ tab_learn) = st.tabs(
+    ["Summary", "Fund deep-dive", "Overlap", "Nifty 50 stocks", "Client fit", "Top funds", "Risk", "Consistency",
+     "Calendar years", "SIP backtest", "Glossary"]
 )
 
 # ---------------------------------------------------------------------------
@@ -472,6 +481,10 @@ with tab_overlap:
                     st.caption("These two funds hold no stocks in common.")
                 else:
                     st.html(common_stocks_html(common, briefs[a], briefs[b], colors[a], colors[b]))
+            only_a, only_b = only_in(portfolios[a], portfolios[b])
+            st.html('<div style="height:14px"></div>')
+            for col, rows, n in zip(st.columns(2, gap="large"), (only_a, only_b), (a, b)):
+                col.html(only_stocks_html(rows, briefs[n], colors[n]))
             if missing:
                 st.caption("Left out because their holdings could not be loaded: " + "; ".join(missing))
             st.caption(
@@ -479,6 +492,58 @@ with tab_overlap:
                 "that sits in the same stocks in both funds. A common rule of thumb: under 30% is low, 30% to 50% "
                 "moderate, above 50% high. Only shares are compared (Indian and foreign); bonds, cash and derivatives are "
                 "left out. Portfolios are the latest monthly disclosures, so they are a few weeks old.")
+
+# ---------------------------------------------------------------------------
+# Nifty 50 stocks: click a stock to see which equity funds hold it
+# ---------------------------------------------------------------------------
+with tab_stocks:
+    snap, snap_error = load_snapshot()
+    if snap is None:
+        st.info(snap_error)
+    else:
+        n_funds = len(snap.funds)
+        summary = stock_summary(snap)
+        as_of = snap.portfolio_date
+        st.caption(f"Which of {n_funds} actively managed equity funds own each Nifty 50 stock: Direct plan, Growth "
+                   "option, in the six equity categories of Top funds. "
+                   + (f"Portfolios as of {as_of:%d %b %Y}. " if as_of is not None else "")
+                   + "Click a stock to see the funds that hold it.")
+        st.html(nifty_sentence(summary, n_funds))
+        pick_col, detail_col = st.columns([5.4, 6.6], gap="large")
+        with pick_col:
+            event = st.dataframe(
+                summary[["Stock", "Funds", "Share (%)", "Avg weight (%)"]],
+                key="nifty_pick", on_select="rerun", selection_mode="single-row", hide_index=True,
+                height=760, width="stretch",
+                column_config={
+                    "Stock": st.column_config.TextColumn("Stock", width=200),
+                    "Funds": st.column_config.NumberColumn("Funds", format="%d", width=58,
+                                                           help=f"How many of the {n_funds} funds hold it"),
+                    "Share (%)": st.column_config.ProgressColumn("Share of funds", format="%.0f%%", width=130,
+                                                                 min_value=0, max_value=100),
+                    "Avg weight (%)": st.column_config.NumberColumn(
+                        "Avg weight", format="%.2f%%", width=86,
+                        help="Average % of the fund, among the funds that hold it"),
+                })
+        picked = event.selection.rows if event is not None else []
+        stock = summary.iloc[picked[0] if picked else 0]
+        holders = holders_of(snap, stock["Symbol"])
+        compared = {int(c) for c in st.session_state.funds}
+        in_scan = compared & set(snap.funds["scheme_code"].astype(int))
+        yours = (len(in_scan & set(holders["scheme_code"].astype(int))), len(in_scan))
+        with detail_col:
+            st.html(stock_heading_html(stock))
+            if not picked:
+                st.caption("Showing the most widely held stock. Click any stock in the list to switch.")
+            box_col, split_col = st.columns([1, 1], gap="large")
+            box_col.html(stock_box_html(stock, holders, n_funds, yours))
+            split_col.html(category_split_html(category_breakdown(snap, stock["Symbol"])))
+            st.html(stock_holders_html(holders, stock["Stock"], compared))
+        st.caption(
+            "Holdings are a monthly snapshot of each fund's disclosed portfolio, read from Groww's fund pages "
+            "(unofficial); the Nifty 50 list is NSE's. Index funds and ETFs hold every Nifty 50 stock by design, so "
+            "they are left out. Weights are % of the fund's net assets. Funds that closed or merged are dropped. The "
+            "snapshot is refreshed monthly, when funds publish their new portfolios.")
 
 # ---------------------------------------------------------------------------
 # Client fit: risk appetite + goal + horizon -> allocation -> categories -> best-fitting funds

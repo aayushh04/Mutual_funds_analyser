@@ -43,8 +43,13 @@ The app reads like a broker's research note ("Research Desk" design, dark theme;
   - **Fund facts:** fund house, category, official benchmark, current fund managers and since when, expense
     ratio, exit load, lock-in, minimum SIP and lump sum, portfolio turnover.
 - **Overlap:** how much of your funds' money sits in the same stocks: overlap % for every pair (the sum, over
-  stocks both hold, of the smaller weight), read as low / moderate / high, and the list of shared stocks with
-  each fund's weight. It answers "does a second fund add diversification, or the same stocks twice?"
+  stocks both hold, of the smaller weight), read as low / moderate / high, the list of shared stocks with
+  each fund's weight, and the stocks only one fund holds. It answers "does a second fund add diversification,
+  or the same stocks twice?"
+- **Nifty 50 stocks:** the 50 index stocks ranked by how many of about 225 actively managed equity funds hold
+  them, e.g. "ICICI Bank is in 145 of 225 equity funds, the most of any Nifty 50 stock". Click a stock to see
+  how many funds hold it, its average weight, its biggest holder, a split by category (most large caps hold
+  it, few small caps do) and every fund that holds it, with your compared funds marked.
 - **Client fit:** for a client meeting. Enter the client's risk appetite, goal and time horizon; the app follows an
   advisor's steps:
   1. Caps the risk where the horizon is short or the goal has a fixed date.
@@ -98,11 +103,13 @@ src/sip.py           SIP backtest + XIRR (bisection)
 src/advisor.py       Client fit: risk caps, allocation, categories, fit score
 src/groww.py         fund pages from Groww: find the fund, fetch (cached 3h), fund facts
 src/holdings.py      portfolio holdings: parse, group by sector / instrument, portfolio overlap
+src/stocks.py        Nifty 50 stocks: which funds hold each one (builds and reads the monthly snapshot)
+data/                the Nifty 50 holdings snapshot: nifty50.csv, equity_funds.csv, nifty50_holdings.csv
 src/charts.py        Plotly figure builders (dark theme)
 src/ui.py            page CSS, research-note blocks (headline, rating, thesis), HTML tables, formatting
 src/content.py       tooltips, glossary, footer text
-tests/               249 pytest tests (known answers: CAGR, drawdown, XIRR, SIP; every client-fit profile;
-                     holdings, overlap and fund facts on sample data, no network)
+tests/               264 pytest tests (known answers: CAGR, drawdown, XIRR, SIP; every client-fit profile;
+                     holdings, overlap, fund facts and the Nifty 50 snapshot on sample data, no network)
 .streamlit/          theme (colours, fonts)
 DESIGN.md            design system: colours, type, layout, rules
 ```
@@ -116,12 +123,20 @@ AMFI code). Holdings come from the fund house's SEBI-mandated monthly portfolio 
 month old. The feed is undocumented and can change or be blocked; if it fails, the rest of the app keeps
 working and the tab says so. The AMC's monthly portfolio file and factsheet are the official record.
 
+**Nifty 50 stocks:** reading every equity fund's portfolio takes about 500 requests, too slow to do while someone
+waits, so it is a monthly snapshot saved in `data/`. `python -m src.stocks` rebuilds it (about a minute): it
+downloads NSE's Nifty 50 list, the portfolio of every fund in the six equity categories, and matches each stock
+to the funds' holdings by NSE symbol and ISIN (renamed companies keep old ids, e.g. Eternal is still listed as
+Zomato). Funds whose latest portfolio is months old (closed or merged) are left out. Run it after funds publish
+their month-end portfolios, around the 10th of each month, and commit the three CSV files.
+
 ## Run locally
 ```powershell
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements-dev.txt   # app packages + pytest (the deployed app uses requirements.txt)
 python -m pytest           # run the tests
+python -m src.stocks       # refresh the Nifty 50 holdings snapshot (monthly)
 streamlit run app.py       # opens http://localhost:8501
 ```
 

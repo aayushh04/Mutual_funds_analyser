@@ -81,6 +81,10 @@ GLOSSARY: list[tuple[str, str, str]] = [
      "How much of the portfolio the manager replaces in a year. High turnover means more trading (and trading "
      "costs); low turnover means a buy-and-hold style.",
      "30% turnover: about a third of the portfolio changes in a year."),
+    ("Nifty 50",
+     "NSE's benchmark index of 50 large, frequently traded Indian companies, weighted by the value of their freely "
+     "traded shares. Large cap funds are compared against indices like it, and index funds copy it.",
+     "If 210 of 225 equity funds hold HDFC Bank, an investor in almost any of them already owns it."),
     ("Portfolio overlap",
      "The share of two funds' money that sits in the same stocks: for every stock both hold, take the smaller "
      "of the two weights and add them up. High overlap means the second fund adds little diversification.",
