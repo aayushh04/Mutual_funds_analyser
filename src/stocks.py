@@ -9,7 +9,8 @@ the app's six equity categories (Direct plan, Growth option, about 250 funds).
 Reading 250 portfolios takes about 500 requests, too many to make while someone waits, so this is a
 monthly snapshot: `python -m src.stocks` downloads everything and writes three small CSV files in
 data/. The app reads those files. Funds disclose their portfolios once a month, so a monthly refresh
-loses nothing.
+loses nothing. Each run also files the portfolios into a month-by-month history, which shows what
+funds bought and sold (see src/moves.py).
 
     data/nifty50.csv           Symbol, Company, Industry, ISIN, Key (Groww's id for the stock)
     data/equity_funds.csv      scheme_code, fund, category, portfolio_date, aum_cr, stocks, scanned_on
@@ -34,6 +35,7 @@ import streamlit as st
 from src.data import EQUITY_CATEGORIES, DataError, category_universe, fetch_scheme_list
 from src.groww import HEADERS, fetch_page, find_search_id
 from src.holdings import parse_scheme, stock_weights
+from src.moves import record_history
 
 # NSE's official constituent file, tried in order (niftyindices.com sometimes answers with a web page).
 NIFTY50_URLS = ("https://nsearchives.nseindia.com/content/indices/ind_nifty50list.csv",
@@ -251,7 +253,12 @@ def scan_fund(code: int, name: str, category: str) -> Optional[tuple[dict, pd.Da
 
 
 def build_snapshot(folder: Path = DATA_DIR, workers: int = 4, log=print) -> Snapshot:
-    """Download the Nifty 50 list and every equity fund's portfolio, and write the three CSV files."""
+    """Download the Nifty 50 list and every equity fund's portfolio, write the three CSV files, and add
+    the portfolios to the month-by-month history (src/moves.py), with NSE's month-end prices."""
+    try:
+        previous: Optional[Snapshot] = read_snapshot(folder)  # filed into the history too, before it is replaced
+    except DataError:
+        previous = None
     nifty = download_nifty50()
     universe = equity_universe(fetch_scheme_list())
     log(f"Scanning {len(universe)} equity funds with {workers} workers...")
@@ -290,6 +297,9 @@ def build_snapshot(folder: Path = DATA_DIR, workers: int = 4, log=print) -> Snap
         f"portfolios as of {newest:%d %b %Y}.")
     unmatched = nifty.loc[nifty["Key"].isna(), "Company"].tolist()
     log("Nifty 50 stocks not matched to holdings: " + (", ".join(unmatched) if unmatched else "none"))
+
+    snapshots = ([(previous.funds, previous.holdings)] if previous is not None else []) + [(funds, holdings)]
+    record_history(folder, snapshots, nifty, log)
     return Snapshot(nifty=nifty, funds=funds, holdings=holdings)
 
 

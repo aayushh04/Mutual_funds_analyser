@@ -299,6 +299,70 @@ def allocation_chart(groups: pd.DataFrame, color: str, max_bars: int = 14) -> go
     return fig
 
 
+FALL_SHADE = "rgba(214,178,94,0.08)"  # house gold, faint: marks the weeks of a fall
+BUY_COLOR = "#5fc394"  # net bought (also shown by a + value and by the bar's side of zero)
+SELL_COLOR = "#e5737f"  # net sold
+
+
+def crash_chart(paths: pd.DataFrame, colors: dict[str, str], bench_name: str, start: pd.Timestamp,
+                end: pd.Timestamp, focus: Optional[str] = None) -> go.Figure:
+    """Value of Rs 100 invested at the market's high, through the fall and the recovery.
+
+    The fall is shaded, a dotted line marks the starting level (above it again = recovered) and a
+    dot marks each line's lowest point during the fall.
+    """
+    fig = go.Figure()
+    for col in paths.columns:
+        series = paths[col].dropna()
+        is_bench = col == bench_name
+        fig.add_trace(_line(col, series, BENCH_COLOR if is_bench else colors.get(col, BENCH_COLOR), is_bench,
+                            ",.1f", focus))
+    for col in paths.columns:
+        is_bench = col == bench_name
+        if _style(col, is_bench, focus)[1] < 0.5:
+            continue
+        fall = paths[col].loc[:end].dropna()
+        low = fall.idxmin()
+        fig.add_trace(go.Scatter(
+            x=[low], y=[fall.loc[low]], mode="markers", showlegend=False, cliponaxis=False,
+            marker=dict(size=9, color=BENCH_COLOR if is_bench else colors.get(col, BENCH_COLOR),
+                        line=dict(color="#111315", width=2)),
+            hovertemplate=f"{_short(col, 30)} at its lowest: %{{y:,.1f}}<extra></extra>"))
+    fig.add_vrect(x0=start, x1=end, fillcolor=FALL_SHADE, line_width=0, layer="below",
+                  annotation_text="The fall", annotation_position="top left",
+                  annotation_font=dict(color=MUTED, size=11))
+    fig.add_hline(y=100, line=dict(color=AXIS, width=1, dash="dot"))
+    return _layout(fig, "Value of Rs 100", ",.0f", height=400, time_axis=False)
+
+
+def net_buying_chart(sectors: pd.DataFrame) -> go.Figure:
+    """Horizontal bars: net Rs crore funds put into each sector's Nifty 50 stocks (left of zero = sold).
+
+    `sectors` has Sector, Net (cr), Stocks (from moves.sector_moves). Every bar carries its signed
+    value, so the colour only repeats what the side of zero already says.
+    """
+    data = sectors.iloc[::-1]  # plotly draws the first row at the bottom
+    values = data["Net (cr)"].astype(float)
+    fig = go.Figure(go.Bar(
+        x=values, y=data["Sector"], orientation="h", customdata=data["Stocks"],
+        marker=dict(color=[BUY_COLOR if v >= 0 else SELL_COLOR for v in values], line=dict(width=0), cornerradius=3),
+        text=[f" {v:+,.0f} " for v in values], textposition="outside", cliponaxis=False,
+        textfont=dict(color=TEXT, size=12, family=FONT),
+        hovertemplate="%{y}: %{x:+,.0f} Rs cr net · %{customdata} Nifty 50 stocks<extra></extra>",
+    ))
+    fig = _layout(fig, "", "", height=max(220, 30 * len(data) + 40), time_axis=False)
+    left = 16 + int(7.2 * max(len(str(s)) for s in data["Sector"]))  # see allocation_chart
+    reach = float(values.abs().max()) or 1.0
+    low, high = min(float(values.min()), 0.0), max(float(values.max()), 0.0)
+    fig.update_layout(showlegend=False, hovermode="closest", bargap=0.3, margin=dict(l=left, r=70, t=4, b=4),
+                      dragmode=False)
+    fig.update_xaxes(visible=False, showspikes=False, range=[low - reach * 0.22, high + reach * 0.22])
+    fig.update_yaxes(automargin=False, gridcolor="rgba(0,0,0,0)", tickfont=dict(color=TEXT, size=12),
+                     ticksuffix="  ")
+    fig.add_vline(x=0, line=dict(color=AXIS, width=1))
+    return fig
+
+
 def _alpha(hex_color: str, alpha: float) -> str:
     """'#rrggbb' -> 'rgba(r,g,b,alpha)' for translucent fills."""
     h = hex_color.lstrip("#")

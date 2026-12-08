@@ -251,3 +251,81 @@ def test_nifty_sentence_and_category_split():
     split = pd.DataFrame({"Category": ["Large cap"], "Hold it": [33], "Funds": [35], "Share (%)": [94.2857]})
     assert "94%" in category_split_html(split) and "Large cap" in category_split_html(split)
 
+
+
+def test_money_and_month_formats():
+    from src.ui import day_text, duration, month_pair, signed_cr
+    assert signed_cr(1240.4) == "+Rs 1,240 cr" and signed_cr(-3.46) == "-Rs 3.5 cr" and signed_cr(None) == "—"
+    assert signed_cr(12_345.0) == "+Rs 12,345 cr" and signed_cr(0.0) == "Rs 0.0 cr"
+    assert month_pair(pd.Timestamp("2026-10-31"), pd.Timestamp("2026-11-30")) == "October and November 2026"
+    assert month_pair(pd.Timestamp("2026-12-31"), pd.Timestamp("2027-01-31")) == "December 2026 and January 2027"
+    assert duration(3) == "3 days" and duration(1) == "1 day" and duration(300) == "10 months"
+    assert duration(1000) == "2.7 years" and duration(None) == "Not yet" and duration(float("nan")) == "Not yet"
+    assert day_text(pd.Timestamp("2020-03-23")) == "23 Mar 2020" and day_text(None) == "—"
+    assert day_text(pd.NaT, missing="Not yet") == "Not yet"
+
+
+def _moved():
+    return pd.DataFrame({"Symbol": ["HDFCBANK", "TCS", "INFY"], "Stock": ["HDFC Bank", "TCS", "Infosys"],
+                         "Sector": ["Financial Services", "IT", "IT"], "Net (cr)": [1240.0, 10.0, -860.0],
+                         "Buying": [38, 5, 4], "Selling": [12, 5, 41], "New": [5, 0, 0], "Sold out": [0, 0, 2],
+                         "Held": [80, 90, 60], "Holders before": [140, 95, 105], "Holders after": [145, 95, 103],
+                         "Price change": [0.032, 0.0, -0.05], "Shares change": [0.021, 0.0, -0.03]})
+
+
+def test_moves_sentence_and_boxes():
+    from src.ui import moves_box_html, moves_price_html, moves_sentence
+    oct_, nov = pd.Timestamp("2026-10-31"), pd.Timestamp("2026-11-30")
+    text = moves_sentence(_moved(), 150, oct_, nov)
+    assert "Between their October and November 2026 portfolios, 150 equity funds put a net Rs 390 cr into" in text
+    assert "bought HDFC Bank the most (+Rs 1,240 cr, 38 funds buying)" in text
+    assert "sold Infosys the most (-Rs 860 cr, 41 funds selling)" in text
+    selling = _moved().assign(**{"Net (cr)": [-1.0, -2.0, -3.0]})
+    assert "took a net Rs 6.0 cr out of" in moves_sentence(selling, 150, oct_, nov)
+    row = _moved().iloc[2]
+    box = moves_box_html(row, nov)
+    assert "<caption>November moves</caption>" in box and "-Rs 860 cr" in box and "41 (2 sold out)" in box
+    price = moves_price_html(row, 2.0)
+    assert "-5.0%" in price and "2 shares for 1, price adjusted" in price and "105 to 103" in price
+    assert "Split or bonus" not in moves_price_html(row, None)
+
+
+def test_trades_list():
+    from src.ui import trades_html
+    rows = pd.DataFrame({"scheme_code": [11, 22], "Fund": ["Fund A - Direct Plan - Growth", "Fund B - Direct Growth"],
+                         "Category": ["Large cap", "Mid cap"], "Action": ["New", "Added"],
+                         "Shares change": [None, 0.124], "Bought (cr)": [210.0, 45.5]})
+    out = trades_html(rows, "Bought", "HDFC Bank", {22})
+    assert "2 funds, biggest amount first" in out and out.count("IN COMPARISON") == 1
+    assert ">New<" in out and "+12%" in out and "+Rs 210 cr" in out and "Mid cap" in out
+    assert "No fund." in trades_html(rows.iloc[0:0], "Sold", "HDFC Bank", set())
+
+
+def _crash():
+    return pd.DataFrame({
+        "From": [pd.Timestamp("2020-01-14")] * 3,
+        "Fall": [-0.301, -0.35, -0.384],
+        "Lowest on": [pd.Timestamp("2020-03-23")] * 3,
+        "Of benchmark's fall": [0.78, 0.91, None],
+        "Back on": [pd.Timestamp("2020-08-03"), pd.Timestamp("2020-07-20"), pd.Timestamp("2020-11-09")],
+        "Days to recover": [202, 188, 300],
+    }, index=["Fund A", "Fund B", "Bench"])
+
+
+def test_crash_sentence_and_box():
+    from src.ui import crash_box_html, crash_sentence
+    shorts = {"Fund A": "Parag Parikh", "Fund B": "HDFC"}
+    text = crash_sentence("In the COVID crash of 2020", _crash(), "Bench", shorts)
+    assert "the benchmark fell 38.4% between 14 Jan and 23 Mar 2020 and was back at its starting level on 09 Nov 2020" in text
+    assert "Parag Parikh fell the least, 30.1%; HDFC was back first, on 20 Jul 2020." in text
+    same = _crash().assign(**{"Days to recover": [150, 188, 300]})
+    assert "and was also back first, on 03 Aug 2020" in crash_sentence("In X", same, "Bench", shorts)
+    stuck = _crash().assign(**{"Back on": [None, None, None], "Days to recover": [None, None, None]})
+    assert "none is back at its starting level yet" in crash_sentence("In X", stuck, "Bench", shorts)
+    assert "is not back at its starting level yet" in crash_sentence("In X", stuck, "Bench", shorts)
+    one = crash_sentence("In X", _crash().drop(index="Fund B"), "Bench", shorts)
+    assert "Parag Parikh fell 30.1% and was back on 03 Aug 2020." in one
+    assert "the benchmark has no NAV from then" in crash_sentence("In X", _crash().drop(index="Bench"), "Bench", shorts)
+    box = crash_box_html(_crash(), "Bench")
+    assert "<caption>The fall</caption>" in box and "38.4%" in box and "10 months" in box and "14 Jan 2020" in box
+    assert "No NAV from then" in crash_box_html(_crash().drop(index="Bench"), "Bench")

@@ -24,6 +24,7 @@ from src.advisor import (
     split_amount,
 )
 from src.content import FOOTER, GLOSSARY, METRIC_GROUPS, METRIC_TIPS
+from src.crashes import DEFAULT_EVENT, EVENTS, event_by_key, replay_paths, replay_table
 from src.data import (
     CATEGORIES,
     DataError,
@@ -53,6 +54,7 @@ from src.holdings import (
     top_holdings,
     with_groups,
 )
+from src.moves import load_moves, sector_moves, stock_moves, stock_trades
 from src.sip import run_sip
 from src.stocks import category_breakdown, holders_of, load_snapshot, stock_summary
 from src.ui import (
@@ -61,7 +63,11 @@ from src.ui import (
     category_label,
     category_split_html,
     common_stocks_html,
+    crash_box_html,
+    crash_sentence,
+    day_text,
     deep_dive_sentence,
+    duration,
     facts_html,
     holdings_table_html,
     nifty_sentence,
@@ -82,6 +88,10 @@ from src.ui import (
     leaders_sentence,
     metrics_table_html,
     money_plan_html,
+    month_pair,
+    moves_box_html,
+    moves_price_html,
+    moves_sentence,
     num,
     pct,
     plan_notes_html,
@@ -95,6 +105,7 @@ from src.ui import (
     stock_heading_html,
     stock_holders_html,
     thesis_html,
+    trades_html,
     volatility_peak_note,
     year_table_html,
 )
@@ -277,10 +288,10 @@ if len(fund_names) > 1:
                                 help="Highlight one fund across every chart and table.")
     focus = None if pick in (None, "all") else pick
 
-(tab_sum, tab_deep, tab_overlap, tab_stocks, tab_fit, tab_top, tab_risk, tab_roll, tab_cal, tab_sip,
+(tab_sum, tab_deep, tab_overlap, tab_stocks, tab_fit, tab_top, tab_risk, tab_crash, tab_roll, tab_cal, tab_sip,
  tab_learn) = st.tabs(
-    ["Summary", "Fund deep-dive", "Overlap", "Nifty 50 stocks", "Client fit", "Top funds", "Risk", "Consistency",
-     "Calendar years", "SIP backtest", "Glossary"]
+    ["Summary", "Fund deep-dive", "Overlap", "Nifty 50 stocks", "Client fit", "Top funds", "Risk", "Crash replay",
+     "Consistency", "Calendar years", "SIP backtest", "Glossary"]
 )
 
 # ---------------------------------------------------------------------------
@@ -503,6 +514,61 @@ with tab_stocks:
     else:
         n_funds = len(snap.funds)
         summary = stock_summary(snap)
+        compared = {int(c) for c in st.session_state.funds}
+        moves, moves_note = load_moves(summary[["Symbol", "Stock", "Sector"]])
+        views = {"holders": "Who holds each stock",
+                 "moves": f"Bought and sold in {moves.after:%B}" if moves is not None else "Bought and sold"}
+        view_col, _ = st.columns([2.6, 3.4])
+        nifty_view = view_col.segmented_control("View", list(views), default="holders", format_func=views.get,
+                                                key="nifty_view", label_visibility="collapsed")
+    if snap is not None and nifty_view == "moves":
+        if moves is None:
+            st.info(moves_note)
+        else:
+            moved = stock_moves(moves)
+            st.caption(f"What {moves.n_funds} equity funds did in each Nifty 50 stock between their "
+                       f"{month_pair(moves.before, moves.after)} portfolios. Click a stock to see which funds bought "
+                       "and sold it.")
+            st.html(moves_sentence(moved, moves.n_funds, moves.before, moves.after))
+            pick_col, detail_col = st.columns([5.4, 6.6], gap="large")
+            with pick_col:
+                event = st.dataframe(
+                    moved[["Stock", "Net (cr)", "Buying", "Selling"]],
+                    key="moves_pick", on_select="rerun", selection_mode="single-row", hide_index=True,
+                    height=760, width="stretch",
+                    column_config={
+                        "Stock": st.column_config.TextColumn("Stock", width=190),
+                        "Net (cr)": st.column_config.NumberColumn(
+                            "Net (Rs cr)", format="%+.0f", width=96,
+                            help="Rs crore bought minus Rs crore sold by these funds. Negative = net sold."),
+                        "Buying": st.column_config.NumberColumn("Buying", format="%d", width=64,
+                                                                help="Funds that bought, including new holders"),
+                        "Selling": st.column_config.NumberColumn("Selling", format="%d", width=64,
+                                                                 help="Funds that sold, including those that sold out"),
+                    })
+            picked = event.selection.rows if event is not None else []
+            row = moved.iloc[picked[0] if picked else 0]
+            buyers, sellers = stock_trades(moves, row["Symbol"])
+            with detail_col:
+                st.html(stock_heading_html(row))
+                if not picked:
+                    st.caption("Showing the most bought stock. Click any stock in the list to switch.")
+                box_col, price_col = st.columns(2, gap="large")
+                box_col.html(moves_box_html(row, moves.after))
+                price_col.html(moves_price_html(row, moves.splits.get(row["Symbol"])))
+                buy_col, sell_col = st.columns(2, gap="large")
+                buy_col.html(trades_html(buyers, "Bought", row["Stock"], compared))
+                sell_col.html(trades_html(sellers, "Sold", row["Stock"], compared))
+            st.header("Net buying by sector", anchor=False)
+            st.plotly_chart(charts.net_buying_chart(sector_moves(moved)), **CHART)
+            st.caption(
+                "Bought = value now - value last month x the stock's price change: what a fund holds beyond what "
+                "last month's holding would be worth had it done nothing. Negative means sold. Values are weight x "
+                "fund size from each fund's monthly portfolio; prices are NSE closing prices on the two month-ends, "
+                "adjusted for splits and bonus issues. Changes within the rounding of the published weights (or under "
+                "1% of the shares) count as holding steady. Only funds with both months' portfolios are counted; fund "
+                "houses publish within 10 days of the month-end, so a new month fills in over about two weeks.")
+    elif snap is not None:
         as_of = snap.portfolio_date
         st.caption(f"Which of {n_funds} actively managed equity funds own each Nifty 50 stock: Direct plan, Growth "
                    "option, in the six equity categories of Top funds. "
@@ -528,7 +594,6 @@ with tab_stocks:
         picked = event.selection.rows if event is not None else []
         stock = summary.iloc[picked[0] if picked else 0]
         holders = holders_of(snap, stock["Symbol"])
-        compared = {int(c) for c in st.session_state.funds}
         in_scan = compared & set(snap.funds["scheme_code"].astype(int))
         yours = (len(in_scan & set(holders["scheme_code"].astype(int))), len(in_scan))
         with detail_col:
@@ -682,6 +747,75 @@ with tab_risk:
                    + volatility_peak_note(vols, shorts))
     else:
         st.info("Rolling volatility needs more than one year of NAV history.")
+
+# ---------------------------------------------------------------------------
+# Crash replay: how each fund went through a past market fall
+# ---------------------------------------------------------------------------
+with tab_crash:
+    st.caption("How your funds and the benchmark went through past market falls, and how long they took to get back. "
+               "Uses each fund's full history, not the header period.")
+    worst = m.max_drawdown(bench_sliced) if bench_sliced is not None else None
+    has_worst = worst is not None and worst.max_drawdown < 0
+    crash_labels = {**{e.key: e.name for e in EVENTS}, "worst": "Worst fall in your period", "custom": "Custom dates"}
+    crash_options = [e.key for e in EVENTS] + (["worst"] if has_worst else []) + ["custom"]
+    if st.session_state.get("crash_event") not in crash_options:
+        st.session_state.crash_event = DEFAULT_EVENT
+    choice = st.pills("Market fall", crash_options, key="crash_event", format_func=crash_labels.get,
+                      label_visibility="collapsed") or DEFAULT_EVENT
+    crash_event = event_by_key(choice)
+    if crash_event is not None:
+        fall_start, fall_end, phrase, story = crash_event.start, crash_event.end, crash_event.phrase, crash_event.story
+    elif choice == "worst":
+        fall_start, fall_end = worst.peak_date, worst.trough_date
+        phrase = "In the benchmark's worst fall of your period"
+        story = (f"The benchmark's biggest fall within the header period, found from its NAV: from its high on "
+                 f"{fall_start:%d %b %Y} to its low on {fall_end:%d %b %Y}.")
+    else:
+        c1, c2, _ = st.columns([1, 1, 3])
+        guess = (worst.peak_date, worst.trough_date) if has_worst else (end - pd.DateOffset(years=1), end)
+        fall_start = pd.Timestamp(c1.date_input("Market high on", value=guess[0].date(), max_value=end.date(),
+                                                format="DD/MM/YYYY", key="crash_from"))
+        fall_end = pd.Timestamp(c2.date_input("Market low on", value=guess[1].date(), max_value=end.date(),
+                                              format="DD/MM/YYYY", key="crash_to"))
+        phrase, story = "Between the dates you picked", ""
+
+    crash_navs = {**full_nav, bench_name: full_bench}
+    if fall_start >= fall_end:
+        st.error("The market high must come before the market low.")
+    else:
+        crash, launched_later = replay_table(crash_navs, bench_name, fall_start, fall_end)
+        if crash.empty:
+            st.info("Neither your funds nor the benchmark have NAVs from the start of this fall. Pick a more recent one.")
+        else:
+            st.html(crash_sentence(phrase, crash, bench_name, shorts))
+            if story:
+                st.caption(story)
+            left, right = st.columns([3.2, 9.6], gap="large")
+            left.html(crash_box_html(crash, bench_name))
+            with right:
+                with st.container(border=True):
+                    st.html('<h2 class="mfa-h">Rs 100 invested at the market high</h2>')
+                    st.html(f'<p class="mfa-sub">From {crash["From"].min():%d %b %Y}, through the fall and the '
+                            'recovery. Dots mark each line\'s lowest point.</p>')
+                    paths = replay_paths(crash_navs, crash, fall_start, fall_end)
+                    st.plotly_chart(charts.crash_chart(paths, colors, bench_name, fall_start, fall_end, focus), **CHART)
+            shown = crash.drop(columns="From").rename(columns={"Days to recover": "Time to recover"})
+            st.html(entity_table_html(
+                shown, colors, bench_name, shorts,
+                formats={"Fall": lambda v: pct(v, 1), "Lowest on": day_text,
+                         "Of benchmark's fall": lambda v: pct(v, 0),
+                         "Back on": lambda v: day_text(v, missing="Not yet"), "Time to recover": duration},
+                best_rules={"Fall": "max", "Of benchmark's fall": "min", "Time to recover": "min"},
+                caption="How each fund went through the fall", focus=focus))
+            if launched_later:
+                first_nav = {n: (funds[n] if n in funds else bench).inception_date for n in launched_later}
+                st.caption("Not in this replay because they had no NAV yet when the fall began: "
+                           + "; ".join(f"{shorts[n]} (NAV since {d:%b %Y})" for n, d in first_nav.items()) + ".")
+            st.caption("Fall: from the NAV at the market high to the lowest NAV during the fall. Of benchmark's fall: the "
+                       "fund's fall as a share of the benchmark's (80% = it fell 0.8 times as much; lower is better in "
+                       "a crash). Back on: the first day the NAV was back at its level at the market high; the time to "
+                       "recover counts from the high. Starred figures are the best among your funds. The dates of the "
+                       "listed falls were read off the Nifty 50 index fund's NAV.")
 
 # ---------------------------------------------------------------------------
 # Consistency (rolling returns)

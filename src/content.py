@@ -89,4 +89,18 @@ GLOSSARY: list[tuple[str, str, str]] = [
      "The share of two funds' money that sits in the same stocks: for every stock both hold, take the smaller "
      "of the two weights and add them up. High overlap means the second fund adds little diversification.",
      "HDFC Bank is 7% of fund A and 5% of fund B: it adds 5% to their overlap."),
+    ("Downside capture",
+     "How much of the market's fall a fund took: the fund's fall divided by the index's fall in the same period. "
+     "Under 100% means it fell less than the market. Crash replay shows it for each past fall.",
+     "The Nifty fell 38% and the fund fell 30%: downside capture is 30 / 38 = 79%."),
+    ("Bonus issue and stock split",
+     "Ways a company gives shareholders more shares without anyone putting in money. The share price drops in "
+     "the same ratio on the day it takes effect, so each holding is worth the same. Price comparisons across that "
+     "day must be adjusted for it.",
+     "1:1 bonus: 100 shares at Rs 1,800 become 200 shares at Rs 900, still worth Rs 1.8 lakh."),
+    ("Net buying",
+     "What funds bought minus what they sold. A portfolio shows values, not share counts, so the buying is what a "
+     "fund holds beyond what last month's holding would be worth after the price change.",
+     "Rs 100 cr last month, price up 10%: doing nothing it would be Rs 110 cr. At Rs 130 cr, the fund bought about "
+     "Rs 20 cr."),
 ]

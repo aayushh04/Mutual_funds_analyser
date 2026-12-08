@@ -1019,3 +1019,160 @@ def stock_holders_html(holders: pd.DataFrame, stock: str, in_comparison: set[int
     return (f'<div class="mfa-lb mfa-scroll"><h2 class="mfa-h">Funds that hold it</h2>'
             f'<p class="mfa-sub">Biggest weight first</p>{_table(f"Funds holding {stock}", head, body)}</div>')
 
+
+# ---------------------------------------------------------------------------
+# Nifty 50 stocks: what funds bought and sold last month
+# ---------------------------------------------------------------------------
+
+def signed_cr(value: Optional[float]) -> str:
+    """Rs crore with a sign: 1240.4 -> '+Rs 1,240 cr', -3.46 -> '-Rs 3.5 cr'; missing -> '—'."""
+    if _missing(value):
+        return "—"
+    v = float(value)
+    sign = "+" if v > 0 else "-" if v < 0 else ""
+    body = f"Rs {abs(v):.1f}" if abs(v) < 10 else inr(abs(v))
+    return f"{sign}{body} cr"
+
+
+def month_pair(before: pd.Timestamp, after: pd.Timestamp) -> str:
+    """'October and November 2026', or 'December 2026 and January 2027' across a year end."""
+    first = f"{before:%B}" if before.year == after.year else f"{before:%B %Y}"
+    return f"{first} and {after:%B %Y}"
+
+
+def moves_sentence(table: pd.DataFrame, n_funds: int, before: pd.Timestamp, after: pd.Timestamp) -> str:
+    """One serif line: the net money funds put into Nifty 50 stocks, and the most bought and most sold stock."""
+    priced = table.dropna(subset=["Net (cr)"])
+    if priced.empty:
+        return ""
+    net = float(priced["Net (cr)"].sum())
+    way = "put a net" if net >= 0 else "took a net"
+    into = "into" if net >= 0 else "out of"
+    text = (f"Between their {month_pair(before, after)} portfolios, {n_funds} equity funds {way} "
+            f"{signed_cr(abs(net))[1:] if net else 'Rs 0 cr'} {into} Nifty 50 stocks.")
+    top, low = priced.iloc[0], priced.iloc[-1]
+    parts = []
+    if top["Net (cr)"] > 0:
+        parts.append(f"bought {html.escape(top['Stock'])} the most ({signed_cr(top['Net (cr)'])}, "
+                     f"{top['Buying']} funds buying)")
+    if low["Net (cr)"] < 0:
+        parts.append(f"sold {html.escape(low['Stock'])} the most ({signed_cr(low['Net (cr)'])}, "
+                     f"{low['Selling']} funds selling)")
+    if parts:
+        text += " They " + " and ".join(parts) + "."
+    return f'<p class="mfa-lead">{text}</p>'
+
+
+def moves_box_html(row: pd.Series, after: pd.Timestamp) -> str:
+    """Key data for one stock's month: net money in or out, and how many funds bought, sold or held."""
+    new, out = int(row["New"]), int(row["Sold out"])
+    rows = [("Net bought by funds", signed_cr(row["Net (cr)"])),
+            ("Funds buying", f"{row['Buying']}" + (f" ({new} new)" if new else "")),
+            ("Funds selling", f"{row['Selling']}" + (f" ({out} sold out)" if out else "")),
+            ("Funds holding steady", f"{row['Held']}")]
+    return f'<table class="mfa-kd"><caption>{after:%B} moves</caption>{_kd_rows(rows)}</table>'
+
+
+def moves_price_html(row: pd.Series, split: Optional[float]) -> str:
+    """Key data for one stock's month: its price change, any split or bonus, and the funds' total shares."""
+    def signed_pct(v: Optional[float]) -> str:
+        return "—" if _missing(v) else f"{float(v) * 100:+.1f}%"
+    rows = [("Price change", signed_pct(row["Price change"]))]
+    if split:
+        rows.append(("Split or bonus", f"{split:g} shares for 1, price adjusted"))
+    rows += [("Shares these funds hold", signed_pct(row["Shares change"])),
+             ("Funds holding it", f"{row['Holders before']} to {row['Holders after']}")]
+    return f'<table class="mfa-kd"><caption>Price and shares</caption>{_kd_rows(rows)}</table>'
+
+
+def trades_html(rows: pd.DataFrame, title: str, stock: str, in_comparison: set[int]) -> str:
+    """Funds that bought (or sold) one stock: how their shares changed and the amount, biggest first."""
+    if rows.empty:
+        return f'<h2 class="mfa-h">{html.escape(title)}</h2><p class="mfa-sub">No fund.</p>'
+    head = ['<th scope="col">Fund</th>', '<th scope="col">Shares</th>', '<th scope="col">Amount</th>']
+    body = []
+    for _, r in rows.iterrows():
+        mark = (' <span class="mfa-tag" style="--rc:#d6b25e;--rt:rgba(214,178,94,.14)">IN COMPARISON</span>'
+                if int(r["scheme_code"]) in in_comparison else "")
+        shares = {"New": "New", "Sold out": "Sold all"}.get(r["Action"]) or f"{r['Shares change'] * 100:+.0f}%"
+        body.append(f'<tr><th scope="row">{html.escape(short_name(r["Fund"], 48))}{mark}'
+                    f'<span class="mfa-cat">{html.escape(r["Category"])}</span></th>'
+                    f'{_cell(shares, False)}{_cell(signed_cr(r["Bought (cr)"]), False)}</tr>')
+    n = len(rows)
+    return (f'<div class="mfa-hold mfa-scroll"><h2 class="mfa-h">{html.escape(title)}</h2>'
+            f'<p class="mfa-sub">{n} fund{"s" if n != 1 else ""}, biggest amount first</p>'
+            f'{_table(f"{title}: {stock}", head, body)}</div>')
+
+
+# ---------------------------------------------------------------------------
+# Crash replay
+# ---------------------------------------------------------------------------
+
+def _no_date(value: object) -> bool:
+    return value is None or (not isinstance(value, str) and bool(pd.isna(value)))
+
+
+def day_text(value: object, missing: str = "—") -> str:
+    """A date as '23 Mar 2020'; a missing date shows `missing`."""
+    return missing if _no_date(value) else f"{pd.Timestamp(value):%d %b %Y}"
+
+
+def duration(days: object) -> str:
+    """Days -> '3 days', '7 months' or '2.4 years'; missing -> 'Not yet'."""
+    if _missing(days) or days is None:
+        return "Not yet"
+    d = int(days)
+    if d < 60:
+        return f"{d} day{'s' if d != 1 else ''}"
+    if d < 730:
+        return f"{round(d / 30.44)} months"
+    return f"{d / 365.25:.1f} years"
+
+
+def _span(a: pd.Timestamp, b: pd.Timestamp) -> str:
+    """'14 Jan and 23 Mar 2020' (same year) or '18 Oct 2021 and 17 Jun 2022'."""
+    return f"{a:%d %b} and {b:%d %b %Y}" if a.year == b.year else f"{a:%d %b %Y} and {b:%d %b %Y}"
+
+
+def crash_sentence(phrase: str, table: pd.DataFrame, bench_name: str, short_names: dict[str, str]) -> str:
+    """One serif line: how far the benchmark fell and when it was back, then which of your funds fell
+    the least and which was back first."""
+    if bench_name in table.index:
+        b = table.loc[bench_name]
+        text = f"{phrase}, the benchmark fell {abs(b['Fall']) * 100:.1f}% between {_span(b['From'], b['Lowest on'])}"
+        text += (f" and was back at its starting level on {day_text(b['Back on'])}." if not _no_date(b["Back on"])
+                 else " and is not back at its starting level yet.")
+    else:
+        text = f"{phrase}: the benchmark has no NAV from then."
+    funds = table.drop(index=bench_name, errors="ignore")
+    name = lambda n: html.escape(short_names.get(n, n))  # noqa: E731
+    if len(funds) == 1:
+        n, r = funds.index[0], funds.iloc[0]
+        back = f"was back on {day_text(r['Back on'])}" if not _no_date(r["Back on"]) else "is not back yet"
+        text += f" {name(n)} fell {abs(r['Fall']) * 100:.1f}% and {back}."
+    elif len(funds) > 1:
+        least = funds["Fall"].astype(float).idxmax()
+        text += f" Of your funds, {name(least)} fell the least, {abs(funds.loc[least, 'Fall']) * 100:.1f}%"
+        days = pd.to_numeric(funds["Days to recover"], errors="coerce").dropna()
+        if days.empty:
+            text += "; none is back at its starting level yet."
+        else:
+            first = days.idxmin()
+            when = day_text(funds.loc[first, "Back on"])
+            text += (f", and was also back first, on {when}." if first == least
+                     else f"; {name(first)} was back first, on {when}.")
+    return f'<p class="mfa-lead">{text}</p>'
+
+
+def crash_box_html(table: pd.DataFrame, bench_name: str) -> str:
+    """Key data for the fall, measured on the benchmark."""
+    if bench_name not in table.index:
+        rows = [("Benchmark", "No NAV from then")]
+    else:
+        b = table.loc[bench_name]
+        rows = [("Market high", day_text(b["From"])), ("Market low", day_text(b["Lowest on"])),
+                ("Benchmark fell", f"{abs(b['Fall']) * 100:.1f}%"),
+                ("Benchmark back on", "Not yet" if _no_date(b["Back on"]) else day_text(b["Back on"])),
+                ("Time to recover", duration(b["Days to recover"]))]
+    return f'<table class="mfa-kd"><caption>The fall</caption>{_kd_rows(rows)}</table>'
+

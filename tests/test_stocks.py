@@ -3,6 +3,7 @@
 import pandas as pd
 import pytest
 
+import src.moves as moves
 import src.stocks as stocks
 from src.data import DataError
 from src.stocks import (
@@ -135,9 +136,13 @@ def test_build_snapshot_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setattr(stocks, "fetch_scheme_list", lambda: schemes)
     monkeypatch.setattr(stocks, "scan_fund", fake_scan)
     monkeypatch.setattr(stocks, "find_stock_id", lambda symbol, isin: "zomato-ltd" if symbol == "ETERNAL" else None)
+    monkeypatch.setattr(moves, "download_day", lambda day: None)  # no NSE prices offline; the build still finishes
     stocks.build_snapshot(tmp_path, workers=2, log=lambda *_: None)
 
     snap = read_snapshot(tmp_path)
+    history = moves.read_history(tmp_path)
+    assert sorted(history.funds["scheme_code"]) == [1, 2]  # filed into the month-by-month history too
+    assert len(history.holdings) == len(snap.holdings)
     assert sorted(snap.funds["scheme_code"]) == [1, 2]
     assert set(snap.holdings["symbol"]) == {"HDFCBANK", "ETERNAL"}  # Tiny Co is not in the Nifty 50
     summary = stock_summary(snap).set_index("Symbol")
