@@ -16,6 +16,10 @@ consistency and SIP outcomes, against a Nifty 50 benchmark. It uses free daily N
 |---|---|
 | ![Fund facts](docs/screenshots/fund-facts.png) | ![Portfolio overlap](docs/screenshots/overlap.png) |
 
+| Nifty 50 stocks: click one to see which funds hold it | Stocks only one fund holds |
+|---|---|
+| ![Nifty 50 stocks](docs/screenshots/nifty50-stocks.png) | ![Stocks only one fund holds](docs/screenshots/overlap-only-in.png) |
+
 | Top funds in a category | Phone |
 |---|---|
 | ![Top funds](docs/screenshots/top-funds.png) | <img src="docs/screenshots/phone.png" alt="Phone view" width="260"> |
