@@ -109,6 +109,11 @@ button[role="tab"] p {{ font-weight: 600; }}
 .mfa-thesis p {{ margin: 0 0 13px; font-size: 1.02rem; line-height: 1.55; color: #d9d3c7; max-width: 62ch; }}
 .mfa-thesis b {{ color: #fff; font-weight: 600; }}
 
+.mfa-check {{ border-left: 3px solid var(--rc); background: {SHEET}; border-radius: 0 4px 4px 0; padding: 10px 14px;
+  margin: 0 0 18px; font-size: .93rem; line-height: 1.5; color: {MUTED}; }}
+.mfa-check b {{ color: {INK}; font-weight: 600; }}
+.mfa-check .v {{ display: block; color: var(--rc); font-weight: 700; font-size: .76rem; letter-spacing: .06em; }}
+
 .mfa-tag {{ display: inline-block; padding: 2px 8px; border-radius: 3px; font-size: .74rem; font-weight: 700;
   letter-spacing: .05em; color: var(--rc); background: var(--rt); }}
 
@@ -1003,6 +1008,28 @@ def category_split_html(split: pd.DataFrame) -> str:
             f'{_table("Funds holding this stock, by category", head, body)}</div>')
 
 
+def fund_check_html(fund: str, scheme_code: Optional[int], holders: pd.DataFrame, stock: str, n_funds: int) -> str:
+    """Whether one searched fund holds the picked stock, and how much.
+
+    `scheme_code` is None when the typed name isn't one of the scanned funds.
+    """
+    name, what = html.escape(short_name(fund, 70)), html.escape(stock)
+    if scheme_code is None:
+        return (f'<div class="mfa-check" style="--rc:{MUTED}"><span class="v">NOT IN THE SCAN</span>'
+                f'<b>{name}</b> isn\'t one of the {n_funds} funds scanned. The scan covers actively managed equity '
+                'funds (Direct plan, Growth option) in the six equity categories; index funds, ETFs, debt and hybrid '
+                'funds are left out. Check the spelling, or pick a name from the list.</div>')
+    match = holders.index[holders["scheme_code"].astype(int) == int(scheme_code)]
+    if len(match) == 0:
+        return (f'<div class="mfa-check" style="--rc:#e5737f"><span class="v">DOESN\'T HOLD IT</span>'
+                f'<b>{name}</b> has no {what} in its latest portfolio.</div>')
+    rank = int(match[0])
+    weight = holders.loc[rank, "Weight (%)"]
+    return (f'<div class="mfa-check" style="--rc:#5fc394"><span class="v">HOLDS IT</span>'
+            f'<b>{name}</b> has <b>{weight:.2f}%</b> of the fund in {what}: number {rank + 1} of {len(holders)} '
+            'holders by weight.</div>')
+
+
 def stock_holders_html(holders: pd.DataFrame, stock: str, in_comparison: set[int]) -> str:
     """Every fund holding one stock, biggest weight first; funds being compared are marked."""
     if holders.empty:
@@ -1175,4 +1202,42 @@ def crash_box_html(table: pd.DataFrame, bench_name: str) -> str:
                 ("Benchmark back on", "Not yet" if _no_date(b["Back on"]) else day_text(b["Back on"])),
                 ("Time to recover", duration(b["Days to recover"]))]
     return f'<table class="mfa-kd"><caption>The fall</caption>{_kd_rows(rows)}</table>'
+
+
+# ---------------------------------------------------------------------------
+# Fund research: any fund, everything about it
+# ---------------------------------------------------------------------------
+
+def research_heading_html(name: str, house: str, category: str, inception: pd.Timestamp,
+                          latest_nav: float, latest_date: pd.Timestamp) -> str:
+    """The researched fund's name, with its fund house, category, first NAV and latest NAV underneath."""
+    meta = " · ".join(html.escape(x) for x in (house, category) if x and x != "Unknown")
+    return (f'<h2 class="mfa-stock">{html.escape(short_name(name, 90))}</h2>'
+            f'<p class="mfa-sub" style="margin:4px 0 0">{meta} · NAV since {inception:%b %Y} · '
+            f'Latest NAV Rs {latest_nav:,.2f} on {latest_date:%d %b %Y}</p>')
+
+
+def crash_record_html(record: pd.DataFrame) -> str:
+    """One fund through every listed market fall: its fall, the benchmark's, and when it got back."""
+    if record.empty:
+        return '<p class="mfa-sub">The fund started after every listed market fall.</p>'
+    cols = ["Fund fell", "Benchmark fell", "Of benchmark's fall", "Back on", "Time to recover"]
+    head = ['<th scope="col">Market fall</th>'] + [f'<th scope="col">{c}</th>' for c in cols]
+    body = []
+    for event, r in record.iterrows():
+        values = [pct(r["Fall"], 1), pct(r["Benchmark fall"], 1), pct(r["Of benchmark's fall"], 0),
+                  day_text(r["Back on"], missing="Not yet"), duration(r["Days to recover"])]
+        body.append(f'<tr><th scope="row">{html.escape(str(event))}</th>'
+                    + "".join(_cell(v, False) for v in values) + "</tr>")
+    return _table("How the fund went through past market falls", head, body)
+
+
+def sip_box_html(result, amount: float) -> str:
+    """A monthly SIP in one fund: what went in, what it is worth and its yearly return (XIRR)."""
+    first = result.transactions["NAV date"].iloc[0]
+    rows = [("Monthly SIP", inr(amount)), ("First instalment", day_text(first)),
+            ("Instalments", str(len(result.transactions))), ("Invested", inr(result.total_invested)),
+            ("Worth now", inr(result.current_value)), ("Profit", inr(result.profit)),
+            ("Yearly return (XIRR)", pct(result.xirr))]
+    return f'<table class="mfa-kd"><caption>A monthly SIP</caption>{_kd_rows(rows)}</table>'
 

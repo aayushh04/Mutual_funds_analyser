@@ -129,6 +129,28 @@ def replay_table(navs: dict[str, pd.Series], bench_name: str, start: pd.Timestam
     return pd.DataFrame.from_dict(rows, orient="index", columns=columns), missing
 
 
+def crash_record(nav: pd.Series, bench: Optional[pd.Series],
+                 events: tuple[CrashEvent, ...] = EVENTS) -> pd.DataFrame:
+    """One fund through every listed fall, newest first; falls before its first NAV are left out.
+
+    Index: the event's name. Columns: Fall, Benchmark fall (decimals), Of benchmark's fall
+    (decimal; None when the benchmark has no NAV from then), Back on, Days to recover.
+    """
+    rows = {}
+    for e in events:
+        f = fall_and_recovery(nav, e.start, e.end)
+        if f is None:
+            continue
+        b = fall_and_recovery(bench, e.start, e.end) if bench is not None else None
+        rows[e.name] = {
+            "Fall": f.fall, "Benchmark fall": b.fall if b is not None else None,
+            "Of benchmark's fall": f.fall / b.fall if b is not None and b.fall < 0 else None,
+            "Back on": f.recovery_date,
+            "Days to recover": (f.recovery_date - f.start_date).days if f.recovery_date is not None else None}
+    columns = ["Fall", "Benchmark fall", "Of benchmark's fall", "Back on", "Days to recover"]
+    return pd.DataFrame.from_dict(rows, orient="index", columns=columns)
+
+
 def replay_paths(navs: dict[str, pd.Series], table: pd.DataFrame, start: pd.Timestamp,
                  end: pd.Timestamp) -> pd.DataFrame:
     """Each series in `table` rebased to 100 at the start, for the chart.

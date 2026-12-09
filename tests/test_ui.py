@@ -243,6 +243,17 @@ def test_stock_box_and_holders_list():
     assert "None of the scanned funds" in stock_holders_html(_holders().iloc[0:0], "X", set())
 
 
+def test_fund_check_says_whether_a_fund_holds_the_stock():
+    from src.ui import fund_check_html
+    h = _holders()
+    first = h.iloc[0]
+    held = fund_check_html(first["Fund"], int(first["scheme_code"]), h, "HDFC Bank", 200)
+    assert "HOLDS IT" in held and f"{first['Weight (%)']:.2f}%" in held and f"number 1 of {len(h)}" in held
+    assert "DOESN'T HOLD IT" in fund_check_html("Some Fund", 999999, h, "HDFC Bank", 200)
+    missing = fund_check_html("Nifty <Index> Fund", None, h, "HDFC Bank", 200)
+    assert "NOT IN THE SCAN" in missing and "200 funds" in missing and "&lt;Index&gt;" in missing
+
+
 def test_nifty_sentence_and_category_split():
     from src.ui import category_split_html, nifty_sentence
     summary = pd.DataFrame({"Stock": ["ICICI Bank Ltd", "Jio Financial Services Ltd"], "Funds": [145, 7]})
@@ -329,3 +340,20 @@ def test_crash_sentence_and_box():
     box = crash_box_html(_crash(), "Bench")
     assert "<caption>The fall</caption>" in box and "38.4%" in box and "10 months" in box and "14 Jan 2020" in box
     assert "No NAV from then" in crash_box_html(_crash().drop(index="Bench"), "Bench")
+
+
+def test_crash_record_and_sip_box():
+    from types import SimpleNamespace
+    from src.ui import crash_record_html, research_heading_html, sip_box_html
+    rec = pd.DataFrame({"Fall": [-0.3], "Benchmark fall": [-0.4], "Of benchmark's fall": [0.75],
+                        "Back on": [None], "Days to recover": [None]}, index=["COVID crash 2020"])
+    out = crash_record_html(rec)
+    assert "COVID crash 2020" in out and "-30.0%" in out and "75%" in out and "Not yet" in out
+    assert "started after every listed" in crash_record_html(rec.iloc[0:0])
+    sip = SimpleNamespace(transactions=pd.DataFrame({"NAV date": pd.to_datetime(["2021-01-05", "2021-02-05"])}),
+                          total_invested=10_000, current_value=12_000, profit=2_000, xirr=0.15)
+    box = sip_box_html(sip, 5_000)
+    assert "Rs 12,000" in box and "15.00%" in box and "05 Jan 2021" in box
+    head = research_heading_html("Axis Small Cap Fund - Direct Plan - Growth", "Axis Mutual Fund", "Unknown",
+                                 pd.Timestamp("2013-01-01"), 123.456, pd.Timestamp("2026-12-08"))
+    assert "Axis Small Cap Fund" in head and "Unknown" not in head and "Rs 123.46" in head

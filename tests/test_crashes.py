@@ -73,3 +73,18 @@ def test_replay_paths_run_a_year_past_the_end_when_not_recovered():
     table, _ = replay_table({"Bench": nav}, "Bench", nav.index[0], nav.index[5])
     paths = replay_paths({"Bench": nav}, table, nav.index[0], nav.index[5])
     assert paths.index[-1] >= nav.index[5] + pd.DateOffset(years=1) - pd.Timedelta(days=3)
+
+
+def test_crash_record_lists_each_fall_the_fund_lived_through():
+    from src.crashes import CrashEvent, crash_record
+    early = CrashEvent("a", "Early fall", "", pd.Timestamp("2019-06-01"), pd.Timestamp("2019-07-01"), "")
+    fall = CrashEvent("b", "The fall", "", pd.Timestamp("2020-01-03"), pd.Timestamp("2020-01-07"), "")
+    fund = _nav([100, 100, 100, 80, 70, 90, 101])  # starts 2020-01-01, after the early fall
+    bench = _nav([100, 100, 100, 70, 60, 80, 99])
+    rec = crash_record(fund, bench, (fall, early))
+    assert list(rec.index) == ["The fall"]
+    row = rec.loc["The fall"]
+    assert row["Fall"] == pytest.approx(-0.30) and row["Benchmark fall"] == pytest.approx(-0.40)
+    assert row["Of benchmark's fall"] == pytest.approx(0.75)
+    assert row["Back on"] == pd.Timestamp("2020-01-09") and row["Days to recover"] == 6
+    assert crash_record(fund, None, (fall,)).loc["The fall", "Of benchmark's fall"] is None

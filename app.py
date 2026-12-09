@@ -24,7 +24,7 @@ from src.advisor import (
     split_amount,
 )
 from src.content import FOOTER, GLOSSARY, METRIC_GROUPS, METRIC_TIPS
-from src.crashes import DEFAULT_EVENT, EVENTS, event_by_key, replay_paths, replay_table
+from src.crashes import DEFAULT_EVENT, EVENTS, crash_record, event_by_key, replay_paths, replay_table
 from src.data import (
     CATEGORIES,
     DataError,
@@ -64,6 +64,7 @@ from src.ui import (
     category_split_html,
     common_stocks_html,
     crash_box_html,
+    crash_record_html,
     crash_sentence,
     day_text,
     deep_dive_sentence,
@@ -99,10 +100,13 @@ from src.ui import (
     profile_box_html,
     rating_box_html,
     rating_summary_html,
+    research_heading_html,
     short_name,
+    sip_box_html,
     sleeve_html,
     stock_box_html,
     stock_heading_html,
+    fund_check_html,
     stock_holders_html,
     thesis_html,
     trades_html,
@@ -290,7 +294,7 @@ if len(fund_names) > 1:
 
 (tab_sum, tab_deep, tab_overlap, tab_stocks, tab_fit, tab_top, tab_risk, tab_crash, tab_roll, tab_cal, tab_sip,
  tab_learn) = st.tabs(
-    ["Summary", "Fund deep-dive", "Overlap", "Nifty 50 stocks", "Client fit", "Top funds", "Risk", "Crash replay",
+    ["Summary", "Fund research", "Overlap", "Nifty 50 stocks", "Client fit", "Top funds", "Risk", "Crash replay",
      "Consistency", "Calendar years", "SIP backtest", "Glossary"]
 )
 
@@ -349,20 +353,56 @@ with tab_sum:
         colors, bench_name, shorts, focus))
 
 # ---------------------------------------------------------------------------
-# Fund deep-dive: one fund over the last N years (1 to 10), then what it owns, sector by sector
+# Fund research: any fund, everything about it (performance, risk, falls, consistency, SIP, facts, holdings)
 # ---------------------------------------------------------------------------
 with tab_deep:
-    st.caption(f"One fund in detail, up to {end:%d %b %Y}. Uses its own number of years, not the header period.")
-    if st.session_state.get("dd_fund") not in fund_names:
-        st.session_state.dd_fund = focus or fund_names[0]
-    pick_col, years_col, _ = st.columns([2.2, 2, 1.8], gap="medium", vertical_alignment="bottom")
-    dd_fund = pick_col.selectbox("Fund", fund_names, key="dd_fund", format_func=lambda n: short_name(n, 70))
-    dd_nav = full_nav[dd_fund]
+    st.caption("Everything about one fund: performance, risk, past market falls, consistency, a SIP, costs, managers "
+               "and what it owns. Search any of the 38,000+ schemes, or pick one of the funds you're comparing.")
+    search_col, pick_col, years_col = st.columns([2, 2.6, 1.6], gap="medium", vertical_alignment="bottom")
+    research_query = search_col.text_input("Search any fund", key="research_query",
+                                           placeholder="e.g. axis small cap")
+    if research_query.strip():
+        found = filter_schemes(schemes, research_query, st.session_state.get("direct_only", True), limit=60)
+        research_options = found["scheme_code"].astype(int).tolist()
+    else:
+        research_options = [int(funds[n].scheme_code) for n in fund_names]
+    if not research_options:
+        pick_col.caption("No matching schemes. Try fewer words, or turn off Direct + Growth in Add fund.")
+        research_options = [int(funds[n].scheme_code) for n in fund_names]
+    if st.session_state.get("research_code") not in research_options:
+        st.session_state.research_code = (int(funds[focus].scheme_code) if focus and not research_query.strip()
+                                          else research_options[0])
+    research_code = pick_col.selectbox(
+        "Fund", research_options, key="research_code",
+        format_func=lambda c: short_name(names.get(c, str(c)), 70) if not research_query.strip()
+        or st.session_state.get("direct_only", True) else names.get(c, str(c)),
+        help="With a search typed, these are its matches (up to 60); otherwise the funds you're comparing.")
+    try:
+        researched = get_nav_history(research_code)
+    except DataError as err:
+        st.warning(f"Could not load {names.get(research_code, research_code)}, so this shows "
+                   f"{short_name(fund_names[0])} instead. {err}")
+        researched = funds[fund_names[0]]
+        research_code = int(researched.scheme_code)
+    dd_fund = researched.scheme_name if researched.scheme_name != bench_name else researched.scheme_name + " (fund)"
+    dd_colors = {**colors, dd_fund: colors.get(dd_fund, charts.FUND_COLORS[0])}
+    dd_shorts = {**shorts, dd_fund: short_name(dd_fund)}
+    dd_briefs = {**briefs, dd_fund: briefs.get(dd_fund, short_name(dd_fund, 28))}
+    dd_end = min(researched.latest_date, bench.latest_date)
+    dd_nav = researched.nav.loc[:dd_end]
+    dd_bench = bench.nav.loc[:dd_end]
+
+    st.html(research_heading_html(researched.scheme_name, researched.fund_house, researched.scheme_category,
+                                  researched.inception_date, float(researched.nav.iloc[-1]), researched.latest_date))
+    if research_code not in st.session_state.funds:
+        st.button("Add to comparison", icon=":material/add:", on_click=add_fund, args=(research_code,),
+                  key="research_add", disabled=len(st.session_state.funds) >= MAX_FUNDS)
     tolerance = pd.Timedelta(days=m.START_TOLERANCE_DAYS)
-    dd_max = max([k for k in range(1, 11) if dd_nav.index[0] <= end - pd.DateOffset(years=k) + tolerance], default=0)
+    dd_max = max([k for k in range(1, 11) if dd_nav.index[0] <= dd_end - pd.DateOffset(years=k) + tolerance],
+                 default=0)
 
     if dd_max == 0:
-        st.info(f"{shorts[dd_fund]} has less than a year of NAV history (since {funds[dd_fund].inception_date:%b %Y}), "
+        st.info(f"{dd_shorts[dd_fund]} has less than a year of NAV history (since {researched.inception_date:%b %Y}), "
                 "so there is no yearly performance to show yet.")
     else:
         if dd_max == 1:
@@ -371,35 +411,79 @@ with tab_deep:
         else:
             dd_years = years_col.slider("Years", 1, dd_max, min(5, dd_max),
                                         help=f"Look back 1 to {dd_max} years from the latest NAV.")
-        dd_start = end - pd.DateOffset(years=dd_years)
-        f_slice, b_slice = m.slice_nav(dd_nav, dd_start, end), m.slice_nav(full_bench, dd_start, end)
+        dd_start = dd_end - pd.DateOffset(years=dd_years)
+        f_slice, b_slice = m.slice_nav(dd_nav, dd_start, dd_end), m.slice_nav(dd_bench, dd_start, dd_end)
         dd_table = m.metrics_table({dd_fund: f_slice}, bench_name, b_slice, rf)
-        f_years, b_years = m.trailing_years(dd_nav, end, dd_years), m.trailing_years(full_bench, end, dd_years)
+        f_years, b_years = m.trailing_years(dd_nav, dd_end, dd_years), m.trailing_years(dd_bench, dd_end, dd_years)
         b_cagr = b_years["CAGR"].iloc[-1] if len(b_years) == dd_years else None
         final = 10_000 * (1 + m.absolute_return(f_slice)) if f_slice is not None else None
-        st.html(deep_dive_sentence(shorts[dd_fund], dd_years, f_years["CAGR"].iloc[-1], b_cagr, final))
+        st.html(deep_dive_sentence(dd_shorts[dd_fund], dd_years, f_years["CAGR"].iloc[-1], b_cagr, final))
 
         word = "1 year" if dd_years == 1 else f"{dd_years} years"
         left, right = st.columns([3.2, 9.6], gap="large")
         with left:
             verdict = fund_ratings(dd_table, [dd_fund], bench_name)[dd_fund]
-            st.html(rating_box_html(dd_fund, verdict, shorts[bench_name], shorts))
-            st.html(key_data_html(dd_table, dd_fund, funds[dd_fund].inception_date, word))
+            st.html(rating_box_html(dd_fund, verdict, dd_shorts[bench_name], dd_shorts))
+            st.html(key_data_html(dd_table, dd_fund, researched.inception_date, word))
         with right:
             with st.container(border=True):
                 st.html('<h2 class="mfa-h">Growth of Rs 100</h2>')
                 pair = {dd_fund: f_slice, **({bench_name: b_slice} if b_slice is not None else {})}
                 dd_rebased = m.growth_of_investment(pd.concat(pair, axis=1), amount=100)
                 st.html(f'<p class="mfa-sub">Invested on {dd_rebased.index[0]:%d %b %Y}</p>')
-                st.plotly_chart(charts.rebased_chart(dd_rebased, colors, bench_name, None, briefs), **CHART)
+                st.plotly_chart(charts.rebased_chart(dd_rebased, dd_colors, bench_name, None, dd_briefs), **CHART)
         st.header("Year by year", anchor=False)
-        st.html(trailing_table_html(f_years, b_years, colors[dd_fund]))
+        st.html(trailing_table_html(f_years, b_years, dd_colors[dd_fund]))
         st.caption("Each row is a 12-month period counted back from the latest NAV, so Year 1 is the last 12 months. "
                    "'CAGR from then to today' is the yearly return from the start of that row to now: the Year "
                    f"{dd_years} row matches the {word} CAGR in Key data.")
 
+        st.header("Risk: falls from its peak", anchor=False)
+        dd_pair = {dd_fund: f_slice, **({bench_name: b_slice} if b_slice is not None else {})}
+        st.plotly_chart(charts.drawdown_chart(pd.concat({n: m.drawdown_series(s) for n, s in dd_pair.items()}, axis=1),
+                                              dd_colors, bench_name), **CHART)
+        st.caption(f"How far below its last high the fund was on each day of the last {word}. 0% is a new high.")
+
+        sip_col, gap_col = st.columns([3.2, 9.6], gap="large")
+        with sip_col:
+            dd_sip = run_sip(dd_nav, 5_000, dd_start.date(), 5, 0.0, dd_end)
+            if dd_sip is not None:
+                st.html(sip_box_html(dd_sip, 5_000))
+                st.caption(f"Rs 5,000 on the 5th of every month for the last {word}. Change the amount and dates in "
+                           "the SIP backtest tab.")
+        with gap_col:
+            st.html('<h2 class="mfa-h" style="margin-top:18px">In past market falls</h2>')
+            st.html(crash_record_html(crash_record(dd_nav, dd_bench)))
+            st.caption("Each listed fall from the Crash replay tab, measured from the market high to the low. Of "
+                       "benchmark's fall: 80% means the fund fell 0.8 times as much as the benchmark. Falls before the "
+                       "fund's first NAV are left out.")
+
+    roll_years = 3 if len(dd_nav) and dd_nav.index[0] <= dd_end - pd.DateOffset(years=4) else 1
+    dd_roll, b_roll = m.rolling_cagr(dd_nav, roll_years), m.rolling_cagr(dd_bench, roll_years)
+    if not dd_roll.empty:
+        st.header(f"Consistency: every {roll_years}-year holding period", anchor=False)
+        roll_summary = m.rolling_summary({dd_fund: dd_roll, bench_name: b_roll}, b_roll)
+        roll_summary.loc[bench_name, "Beat benchmark (%)"] = None
+        roll_summary = roll_summary[["Median (%)", "Beat benchmark (%)", "Positive (%)", "Minimum (%)",
+                                     "Maximum (%)", "Periods"]].rename(
+            columns={"Minimum (%)": "Worst (%)", "Maximum (%)": "Best (%)", "Periods": "Windows"})
+        st.html(entity_table_html(roll_summary, dd_colors, bench_name, dd_shorts,
+                                  formats={"Beat benchmark (%)": lambda v: num(v, 1),
+                                           "Positive (%)": lambda v: num(v, 1), "Windows": lambda v: num(v, 0)},
+                                  best_rules={}, caption=f"{roll_years}-year rolling returns"))
+        st.caption(f"Every start date in the fund's history, held for {roll_years} year"
+                   f"{'s' if roll_years > 1 else ''}: the median, worst and best yearly return, the share of those "
+                   "periods it beat the benchmark and the share that made money.")
+
+    dd_cal = pd.concat({dd_fund: m.calendar_year_returns(dd_nav), bench_name: m.calendar_year_returns(dd_bench)},
+                       axis=1).sort_index().dropna(how="all").dropna(subset=[dd_fund])
+    if not dd_cal.empty:
+        st.header("Return in each calendar year", anchor=False)
+        st.html(year_table_html(dd_cal, dd_colors, bench_name, dd_shorts,
+                                dd_end.year if (dd_end.month < 12 or dd_end.day < 24) else None))
+
     st.header("Fund facts", anchor=False)
-    facts, facts_error = get_facts(int(funds[dd_fund].scheme_code), dd_fund)
+    facts, facts_error = get_facts(int(research_code), researched.scheme_name)
     if facts is None:
         st.info(f"{facts_error} The scheme's factsheet on the fund house's website has these details.")
     else:
@@ -409,7 +493,7 @@ with tab_deep:
                 "fund</a> (unofficial). The scheme's factsheet is the official record.</p>")
 
     st.header("Portfolio holdings", anchor=False)
-    holdings, holdings_error = get_holdings(int(funds[dd_fund].scheme_code), dd_fund)
+    holdings, holdings_error = get_holdings(int(research_code), researched.scheme_name)
     if holdings is None:
         st.info(f"{holdings_error} The fund house publishes the official portfolio every month on its website.")
     else:
@@ -427,7 +511,7 @@ with tab_deep:
             st.html(holdings_table_html(top10, "Top 10 holdings by weight"))
         with right:
             st.html(f'<h2 class="mfa-h">{"Sector allocation" if holdings.by_sector else "Allocation by instrument"}</h2>')
-            st.plotly_chart(charts.allocation_chart(groups, colors[dd_fund]), **CHART)
+            st.plotly_chart(charts.allocation_chart(groups, dd_colors[dd_fund]), **CHART)
             st.html(f'<h2 class="mfa-h">Inside each {group_word}</h2>')
             for i, g in groups.iterrows():
                 label = f'{g["Group"]} · {g["Weight (%)"]:.2f}% of the fund · {int(g["Holdings"])} holding' \
@@ -603,6 +687,13 @@ with tab_stocks:
             box_col, split_col = st.columns([1, 1], gap="large")
             box_col.html(stock_box_html(stock, holders, n_funds, yours))
             split_col.html(category_split_html(category_breakdown(snap, stock["Symbol"])))
+            fund_codes = dict(zip(snap.funds["fund"], snap.funds["scheme_code"].astype(int)))
+            searched = st.selectbox(
+                "Does a fund hold it?", sorted(fund_codes), index=None, key="nifty_fund_check",
+                placeholder="Type a fund's name", accept_new_options=True,
+                help="Pick any of the scanned funds, or type a name. Stays picked when you switch stocks.")
+            if searched:
+                st.html(fund_check_html(searched, fund_codes.get(searched), holders, stock["Stock"], n_funds))
             st.html(stock_holders_html(holders, stock["Stock"], compared))
         st.caption(
             "Holdings are a monthly snapshot of each fund's disclosed portfolio, read from Groww's fund pages "

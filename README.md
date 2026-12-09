@@ -37,9 +37,12 @@ The app reads like a broker's research note ("Research Desk" design, dark theme;
 - **Headline:** one sentence naming the leading fund, e.g. "Flexi cap comparison: HDFC Flexi Cap Fund leads on return and risk-adjusted return".
 - **Summary:** a computed rating (OUTPERFORM when CAGR beats the benchmark and alpha is positive, UNDERPERFORM when both are worse, IN-LINE otherwise), key data, three plain-English reasons (return, risk, skill), a rating table and a relative-performance chart. Below it, the full metrics table: best values starred, a hover definition on every metric, CSV download.
 - **Spotlight:** highlight one fund across every chart and table.
-- **Fund deep-dive:** pick one fund and look back 1 to 10 years (a slider). A one-line verdict, the rating and key
-  data for that window, growth of Rs 100 against the benchmark, and a year-by-year table: each 12-month return
-  next to the benchmark's, and the CAGR from that year's start to today. Below it, the latest **portfolio**:
+- **Fund research:** search any of the 38,000+ schemes (or pick one of your compared funds) and look back 1 to 10
+  years (a slider). A one-line verdict, the rating and key data for that window, growth of Rs 100 against the
+  benchmark, and a year-by-year table: each 12-month return next to the benchmark's, and the CAGR from that year's
+  start to today. Then its falls from peak, a Rs 5,000 monthly SIP, how it went through each listed market fall,
+  rolling-return consistency, calendar-year returns and fund facts (costs, managers, exit load), with a button to
+  add it to the comparison. Below it, the latest **portfolio**:
   fund size, number of holdings, top-10 concentration, the stock / debt / cash split, a sector allocation chart,
   and every sector opened up into its stocks with each one's % of the fund and % of the sector. Debt funds
   are grouped by instrument (commercial paper, T-bills, bonds) instead; futures used as hedges are listed
@@ -124,7 +127,7 @@ data/                the Nifty 50 holdings snapshot: nifty50.csv, equity_funds.c
 src/charts.py        Plotly figure builders (dark theme)
 src/ui.py            page CSS, research-note blocks (headline, rating, thesis), HTML tables, formatting
 src/content.py       tooltips, glossary, footer text
-tests/               290 pytest tests (known answers: CAGR, drawdown, XIRR, SIP; every client-fit profile;
+tests/               293 pytest tests (known answers: CAGR, drawdown, XIRR, SIP; every client-fit profile;
                      holdings, overlap, fund facts, the Nifty 50 snapshot, buying and selling, split and bonus
                      detection, crash replay; sample data, no network)
 .streamlit/          theme (colours, fonts)
